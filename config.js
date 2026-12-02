@@ -35,7 +35,7 @@ global.namecoown = 'Eza' // Nama Co-Owner / Asisten
 
 // Nomor Telepon Bot & Owner (Gunakan nomor tanpa tanda +)
 global.nomorown = '79223679360' // Nomor Owner Utama
-global.nomorcoown = '6282228638623' // Nomor Co-Owner / Asisten
+global.nomorcoown = '6283170999122' // Nomor Co-Owner sementara
 global.nomorbot = '6281242432747' // Nomor Bot
 
 // Daftar Owner Publik (Ditampilkan di info bot, vCard kontak, perintah .owner, dll.)
@@ -45,7 +45,8 @@ global.owner = [
 ]
 
 // Owner Rahasia / Khusus Akses (TIDAK ditampilkan di .owner, info bot, ataupun vCard kontak, tetapi memiliki FULL AKSES Owner)
-global.hiddenowner = ['6281241100804', '6283170999122']
+global.hiddenowner = ['6281241100804']
+global.suspendedOwnerNumbers = ['6282228638623']
 // Masukkan nomor di sini (tanpa tanda +), contoh:
 // '6281234567890',
 

@@ -33,6 +33,11 @@ import {
     formatRpgFreezeDuration,
     getRpgFreezeRecord
 } from './lib/rpgFreeze.js'
+import {
+    findDisabledRpgAccount,
+    isRpgAccountDisabled
+} from './lib/rpgAccount.js'
+import { isSuspendedOwnerNumber } from './lib/ownerAccess.js'
 import { normalizeRpgMoney } from './lib/rpgMoney.js'
 import { isValidCipherMessage } from './lib/werewolfData.js'
 
@@ -377,7 +382,7 @@ async function processMessage(m, chatUpdate) {
         }
 
         if (m.isGroup && m.sender && isSecurityUnverified(m.chat, m.sender, this)) {
-            const hasIntroLink = String(m.text || '').toLowerCase().includes('https://wa.me/6282228638623')
+            const hasIntroLink = String(m.text || '').toLowerCase().includes(`https://wa.me/${global.nomorcoown}`)
             const memberJid = securityJid(m.sender, this)
             const adminJids = await getSecurityAdminJids(m.chat, this)
             const adminMentions = adminJids.length
@@ -614,9 +619,10 @@ async function processMessage(m, chatUpdate) {
         const senderDigits = senderClean.split('@')[0].split(':')[0].replace(/[^0-9]/g, '')
         const rawSenderDigits = String(m.sender || '').split('@')[0].split(':')[0].replace(/[^0-9]/g, '')
 
-        const isROwner = m.fromMe || ownerRawNumbers.some(num => num && (senderDigits === num || rawSenderDigits === num))
-        const isCoOwner = global.db.data.users[senderClean]?.isCoOwner || global.db.data.users[m.sender]?.isCoOwner || false
-        const isOwner = isROwner || m.fromMe || isCoOwner
+        const isSuspendedOwner = isSuspendedOwnerNumber(m.sender)
+        const isROwner = !isSuspendedOwner && (m.fromMe || ownerRawNumbers.some(num => num && (senderDigits === num || rawSenderDigits === num)))
+        const isCoOwner = !isSuspendedOwner && (global.db.data.users[senderClean]?.isCoOwner || global.db.data.users[m.sender]?.isCoOwner || false)
+        const isOwner = !isSuspendedOwner && (isROwner || m.fromMe || isCoOwner)
         const isMods = isOwner || global.mods.map(v => String(v).replace(/[^0-9]/g, '')).some(num => num && (senderDigits === num || rawSenderDigits === num))
         const isPrems = isROwner ||
             isPremiumAccount(global.db.data.users[senderClean]) ||
@@ -625,14 +631,19 @@ async function processMessage(m, chatUpdate) {
         const rpgMaintenanceActive = Boolean(global.opts?.rpgMaintenance)
         const senderAccount = global.db.data.users[senderClean] || global.db.data.users[m.sender]
         const senderRpgFreeze = getRpgFreezeRecord(senderAccount)
+        const senderRpgDisabled = isRpgAccountDisabled(senderAccount)
         const mentionedTargets = [...(m.mentionedJid || []), m.quoted?.sender]
             .filter(Boolean)
             .map(jid => this.decodeJid?.(jid) || jid)
         const frozenRpgTarget = findFrozenRpgAccount(mentionedTargets)
+        const disabledRpgTarget = findDisabledRpgAccount(mentionedTargets)
         const isRpgPanelCommand = isOwner &&
             ['rpgpanel', 'rpgowner', 'rp'].includes(commandCandidate?.command)
         const isRpgFreezeControlCommand =
             ['rpgfreeze', 'freezerpg'].includes(commandCandidate?.command)
+        const isRpgAccountControlCommand =
+            ['rpgaccount', 'rpgtransfer', 'rpgcopy', 'rpguser', 'rpgdisable', 'rpgenable']
+                .includes(commandCandidate?.command)
 
         // Options Check (Owner exempt)
         if (!isOwner && !maintenanceActive) {
@@ -774,6 +785,26 @@ async function processMessage(m, chatUpdate) {
                 `🧊 ${freezeMessage}`,
                 m,
                 frozenRpgTarget && !senderRpgFreeze ? { mentions: [frozenRpgTarget.jid] } : {}
+            )
+            botArbitrator.resolve(m.key?.id, this)
+            return
+        }
+
+        if ((senderRpgDisabled || disabledRpgTarget) && commandCandidate &&
+            (isRpgCommand(commandCandidate.command, global.plugins) ||
+                ['csm', 'chainsaw'].includes(commandCandidate.command)) &&
+            !isRpgAccountControlCommand && !isRpgPanelCommand) {
+            const disabledTarget = disabledRpgTarget && !senderRpgDisabled
+                ? disabledRpgTarget
+                : null
+            const disabledMessage = senderRpgDisabled
+                ? 'Akun RPG-mu sedang dinonaktifkan. Hubungi Owner untuk mengaktifkannya kembali.'
+                : `Aksi dibatalkan karena RPG ${disabledTarget.jid.split('@')[0]} sedang dinonaktifkan.`
+            await this.reply(
+                m.chat,
+                `⛔ ${disabledMessage}`,
+                m,
+                disabledTarget ? { mentions: [disabledTarget.jid] } : {}
             )
             botArbitrator.resolve(m.key?.id, this)
             return
@@ -1188,7 +1219,7 @@ async function processMessage(m, chatUpdate) {
                                     .filter(([number, _, isDeveloper]) => isDeveloper && number)
                                     .map(([number]) => `${number}`.replace(/\D/g, '') + '@s.whatsapp.net')
                             )
-                            reportTargets.add('6282228638623@s.whatsapp.net')
+                            reportTargets.add(`${global.nomorcoown}@s.whatsapp.net`)
                             for (const jid of reportTargets) {
                                 try {
                                     const data = (await conn.onWhatsApp(jid.split('@')[0]))[0] || {}
