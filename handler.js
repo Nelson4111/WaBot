@@ -642,7 +642,7 @@ async function processMessage(m, chatUpdate) {
         const isRpgFreezeControlCommand =
             ['rpgfreeze', 'freezerpg'].includes(commandCandidate?.command)
         const isRpgAccountControlCommand =
-            ['rpgaccount', 'rpgtransfer', 'rpgcopy', 'rpguser', 'rpgdisable', 'rpgenable']
+            ['rpgaccount', 'rpgtransfer', 'rpgcopy', 'rpguser', 'rpgdisable', 'rpgenable', 'rpgreset']
                 .includes(commandCandidate?.command)
 
         // Options Check (Owner exempt)
