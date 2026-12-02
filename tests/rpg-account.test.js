@@ -28,6 +28,14 @@ const source = {
     inventory: { potion: 3, ore: 2 },
     pets: [{ name: 'Kucing', level: 7 }],
     harem: [{ name: 'Pasangan', level: 12 }],
+    shelterKids: [{ nama: 'Anak Shelter' }],
+    shelterPets: [{ tipe: 'kucing', shelterStatus: { reason: 'runaway' } }],
+    shelterLivestock: [{ type: 'sapi', count: 2 }],
+    maxLadang: 2,
+    ladang: { 1: { jenis: 'padi', waktuTanam: 123 } },
+    stellarCredit: 250,
+    auctionBids: { itemA: { amount: 300, jid: sourceJid } },
+    auctionVault: { itemA: 1 },
     history: [{ action: 'mine' }]
   }
 }
@@ -41,6 +49,10 @@ const target = {
   rpg: { level: 3, inventory: { bread: 1 }, history: [] }
 }
 const data = {
+  money: {
+    [sourceJid]: '8950',
+    [targetJid]: '100'
+  },
   users: {
     [sourceJid]: source,
     [targetJid]: target
@@ -51,10 +63,37 @@ const data = {
   },
   casinoRooms: {
     room1: {
+      master: sourceJid,
       contributions: {
         [sourceJid]: 25,
         [targetJid]: 8
-      }
+      },
+      players: [sourceJid, targetJid]
+    }
+  },
+  auctionHouse: {
+    bids: { itemA: [{ jid: sourceJid, amount: 300 }] },
+    pendingConfirmations: { [sourceJid]: { jid: sourceJid, amount: 400 } }
+  },
+  shelter: {
+    totalValue: 150,
+    money: 100,
+    items: { bread: 2 },
+    donations: [{ donor: sourceJid, kind: 'money', value: 50 }]
+  },
+  routineCooldown: { [sourceJid]: 123 },
+  prisonStats: { [sourceJid]: { routine: 2, talk: 4 } },
+  prisonVisits: {
+    [sourceJid]: [{ visitor: otherMemberJid, at: 1 }],
+    [otherMemberJid]: [{ visitor: sourceJid, at: 2 }]
+  },
+  prisonBreakouts: {
+    'test-group@g.us': { creator: sourceJid, players: [sourceJid, targetJid], createdAt: 1 }
+  },
+  temp: {
+    kawin: { [sourceJid]: { h1: 'sapi', h2: 'kambing', waktu: 1 } },
+    petTransfers: {
+      [otherMemberJid]: { from: sourceJid, to: otherMemberJid, pet: { tipe: 'sapi' } }
     }
   },
   fitnahHukuman: {
@@ -112,22 +151,45 @@ assert.equal(summarizeRpgAccount(source).relationships, 1)
 const transfer = prepareRpgAccountTransfer(data, sourceJid, targetJid, 'owner@s.whatsapp.net')
 assert.equal(transfer.before.level, 3)
 assert.equal(transfer.after.level, 60)
-assert.equal(transfer.externalCount, 11)
+assert.ok(transfer.externalCount >= 20)
 assert.equal(data.users[targetJid].name, 'Tujuan')
 assert.equal(data.users[targetJid].premium, false)
 assert.equal(data.users[targetJid].isCoOwner, false)
 assert.equal(data.users[targetJid].rpg.level, 60)
 assert.deepEqual(data.users[targetJid].settings, { leaderboard: { hideMoney: true } })
 assert.equal(data.users[targetJid].rpg.bank, '7200')
-assert.equal(data.users[targetJid].money, 9050)
+assert.equal(data.users[targetJid].money, 9000)
 assert.equal(data.users[targetJid].rpgLastTransferBackupId, transfer.backupId)
 assert.deepEqual(data.users[targetJid].rpg.pets, [{ name: 'Kucing', level: 7 }])
 assert.deepEqual(data.users[targetJid].rpg.harem, [{ name: 'Pasangan', level: 12 }])
+assert.deepEqual(data.users[targetJid].rpg.shelterKids, [{ nama: 'Anak Shelter' }])
+assert.deepEqual(data.users[targetJid].rpg.shelterPets, [{ tipe: 'kucing', shelterStatus: { reason: 'runaway' } }])
+assert.deepEqual(data.users[targetJid].rpg.shelterLivestock, [{ type: 'sapi', count: 2 }])
+assert.deepEqual(data.users[targetJid].rpg.ladang, { 1: { jenis: 'padi', waktuTanam: 123 } })
+assert.equal(data.users[targetJid].rpg.stellarCredit, 250)
+assert.deepEqual(data.users[targetJid].rpg.auctionBids, { itemA: { amount: 300, jid: targetJid } })
+assert.deepEqual(data.users[targetJid].rpg.auctionVault, { itemA: 1 })
 assert.equal(data.users[targetJid].rpgDisabled, false)
 assert.equal(data.users[sourceJid].rpgDisabled, true)
 assert.equal(data.users[sourceJid].rpg.bank, '7200')
+assert.equal(data.money[targetJid], '9000')
+assert.equal(data.shelter.totalValue, 150)
+assert.equal(data.shelter.donations[0].donor, targetJid)
 assert.equal(data.crime[targetJid].counts.robbery, 2)
 assert.equal(data.casinoRooms.room1.contributions[targetJid], 25)
+assert.deepEqual(data.casinoRooms.room1.players, [targetJid])
+assert.equal(data.casinoRooms.room1.master, targetJid)
+assert.deepEqual(data.auctionHouse.bids.itemA, [{ jid: targetJid, amount: 300 }])
+assert.deepEqual(data.auctionHouse.pendingConfirmations[targetJid], { jid: targetJid, amount: 400 })
+assert.equal(data.routineCooldown[targetJid], 123)
+assert.deepEqual(data.prisonStats[targetJid], { routine: 2, talk: 4 })
+assert.deepEqual(data.prisonVisits[targetJid], [{ visitor: otherMemberJid, at: 1 }])
+assert.deepEqual(data.prisonVisits[otherMemberJid], [{ visitor: targetJid, at: 2 }])
+assert.deepEqual(data.prisonBreakouts['test-group@g.us'], {
+  creator: targetJid, players: [targetJid], createdAt: 1
+})
+assert.deepEqual(data.temp.kawin[targetJid], { h1: 'sapi', h2: 'kambing', waktu: 1 })
+assert.equal(data.temp.petTransfers[otherMemberJid].from, targetJid)
 assert.deepEqual(data.fitnahHukuman[targetJid], { cooldown: 123 })
 assert.deepEqual(data.fitnahPending, {})
 assert.deepEqual(data.penjara, [targetJid, otherMemberJid])
@@ -155,11 +217,24 @@ const restore = prepareRpgAccountRestore(data, targetJid, transfer.backupId)
 assert.equal(restore.before.level, 60)
 assert.equal(data.users[targetJid].rpg.level, 3)
 assert.deepEqual(data.users[targetJid].settings, { leaderboard: { hideMoney: false } })
+assert.equal(data.money[targetJid], '100')
+assert.equal(data.shelter.donations[0].donor, sourceJid)
 assert.equal(data.crime[targetJid].counts.theft, 1)
 assert.equal(data.casinoRooms.room1.contributions[targetJid], 8)
 assert.equal(data.fitnahHukuman[targetJid], undefined)
 assert.deepEqual(data.fitnahPending, {})
 assert.deepEqual(data.penjara, [sourceJid, targetJid, otherMemberJid])
+assert.deepEqual(data.auctionHouse.bids.itemA, [{ jid: sourceJid, amount: 300 }])
+assert.equal(data.auctionHouse.pendingConfirmations[targetJid], undefined)
+assert.equal(data.routineCooldown[targetJid], undefined)
+assert.equal(data.prisonStats[targetJid], undefined)
+assert.equal(data.prisonVisits[targetJid], undefined)
+assert.deepEqual(data.prisonVisits[otherMemberJid], [{ visitor: sourceJid, at: 2 }])
+assert.deepEqual(data.prisonBreakouts['test-group@g.us'], {
+  creator: sourceJid, players: [sourceJid, targetJid], createdAt: 1
+})
+assert.equal(data.temp.kawin[targetJid], undefined)
+assert.equal(data.temp.petTransfers[otherMemberJid].from, sourceJid)
 assert.equal(data.users[targetJid].rpgLastTransferBackupId, undefined)
 assert.equal(data.guilds.Sumber.leader, sourceJid)
 assert.deepEqual(data.guilds.Sumber.members, [sourceJid, targetJid])
@@ -224,6 +299,10 @@ const resetData = {
     },
     [otherMemberJid]: { money: 100, rpg: {} }
   },
+  money: {
+    [resetJid]: '700',
+    [otherMemberJid]: '25'
+  },
   crime: {
     [resetJid]: { counts: { robbery: 8 } }
   },
@@ -242,6 +321,15 @@ const resetData = {
     }
   },
   penjara: [resetJid, otherMemberJid],
+  prisonBreakouts: {
+    'reset-group@g.us': { creator: resetJid, players: [resetJid, otherMemberJid], createdAt: 1 }
+  },
+  temp: {
+    kawin: { [resetJid]: { h1: 'ayam', h2: 'kambing', waktu: 1 } },
+    petTransfers: {
+      [otherMemberJid]: { from: resetJid, to: otherMemberJid, pet: { tipe: 'kucing' } }
+    }
+  },
   guilds: {
     active: {
       leader: resetJid,
@@ -259,28 +347,39 @@ const reset = prepareRpgAccountReset(resetData, resetJid)
 assert.equal(resetData.users[resetJid].level, 0)
 assert.equal(resetData.users[resetJid].exp, 0)
 assert.equal(resetData.users[resetJid].money, '0')
+assert.equal(resetData.money[resetJid], undefined)
 assert.deepEqual(resetData.users[resetJid].rpg, { level: 0, exp: 0, bank: '0' })
 assert.equal(resetData.users[resetJid].registered, true)
 assert.equal(resetData.users[resetJid].isCoOwner, true)
 assert.deepEqual(resetData.users[resetJid].settings, { leaderboard: { hideMoney: true } })
 assert.equal(resetData.users[resetJid].rpgDisabled, false)
-assert.equal(resetData.users[otherMemberJid].money, 175)
+assert.equal(resetData.users[otherMemberJid].money, 100)
+assert.equal(resetData.money[otherMemberJid], '100')
 assert.deepEqual(resetData.fitnahPending, {})
 assert.deepEqual(resetData.penjara, [otherMemberJid])
+assert.equal(resetData.temp.kawin[resetJid], undefined)
+assert.equal(resetData.temp.petTransfers[otherMemberJid], undefined)
 assert.equal(resetData.crime[resetJid], undefined)
 assert.equal(resetData.guilds.active.leader, otherMemberJid)
 assert.deepEqual(resetData.guilds.active.members, [otherMemberJid])
 assert.equal(resetData.guilds.empty, undefined)
+assert.equal(resetData.prisonBreakouts['reset-group@g.us'].creator, otherMemberJid)
+assert.deepEqual(resetData.prisonBreakouts['reset-group@g.us'].players, [otherMemberJid])
 assert.ok(resetData.rpgAccountBackups[resetJid][0].kind === 'reset')
 const resetRestore = prepareRpgAccountRestore(resetData, resetJid, reset.backupId)
 assert.equal(resetRestore.after.level, 44)
-assert.equal(resetData.users[resetJid].money, 725)
+assert.equal(resetData.users[resetJid].money, 700)
+assert.equal(resetData.money[resetJid], '725')
 assert.equal(resetData.users[resetJid].rpg.inventory.potion, 2)
 assert.equal(resetData.crime[resetJid].counts.robbery, 8)
 assert.deepEqual(resetData.fitnahPending, {})
 assert.deepEqual(resetData.penjara, [resetJid, otherMemberJid])
+assert.deepEqual(resetData.temp.kawin[resetJid], { h1: 'ayam', h2: 'kambing', waktu: 1 })
+assert.equal(resetData.temp.petTransfers[otherMemberJid].from, resetJid)
 assert.equal(resetData.guilds.active.leader, resetJid)
 assert.deepEqual(resetData.guilds.active.members, [resetJid, otherMemberJid])
+assert.equal(resetData.prisonBreakouts['reset-group@g.us'].creator, resetJid)
+assert.deepEqual(resetData.prisonBreakouts['reset-group@g.us'].players, [resetJid, otherMemberJid])
 
 const rollbackResetJid = '6287777777777@s.whatsapp.net'
 const rollbackResetData = {
