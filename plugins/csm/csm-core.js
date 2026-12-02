@@ -137,7 +137,7 @@ let handler = async (message, { conn, text, usedPrefix, command }) => {
     .filter(Boolean)
   const senderNumber = String(m.sender || '').replace(/\D/g, '')
   const resolvedSenderNumber = String(senderJid || '').replace(/\D/g, '')
-  const csmAdminNumbers = new Set([...ownerNumbers, '6282228638623'])
+  const csmAdminNumbers = new Set([...ownerNumbers, String(global.nomorcoown || '').replace(/\D/g, '')])
   const isPrivileged = Boolean(
     m.isOwner ||
     m.isROwner ||
