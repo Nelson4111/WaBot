@@ -4,6 +4,7 @@ import {
   getLeaderboardUserIdentity,
   isLeaderboardBot
 } from '../lib/leaderboardPrivacy.js'
+import { filterRpgPanelUsers } from '../lib/rpgLeaderboard.js'
 
 const mainBot = { user: { id: '6281111111111@s.whatsapp.net' } }
 global.conn = mainBot
@@ -28,6 +29,33 @@ assert.deepEqual(
   ),
   ['6283333333333@s.whatsapp.net']
 )
+
+const previousDb = global.db
+const previousOwner = global.owner
+global.owner = []
+global.db = {
+  data: {
+    users: {
+      '6284444444444@s.whatsapp.net': { rpgDisabled: true }
+    }
+  }
+}
+assert.deepEqual(
+  filterLeaderboardUsers(
+    ['6284444444444@s.whatsapp.net', '6285555555555@s.whatsapp.net'],
+    mainBot
+  ),
+  ['6285555555555@s.whatsapp.net']
+)
+assert.deepEqual(
+  filterRpgPanelUsers([
+    '6284444444444@s.whatsapp.net',
+    '6285555555555@s.whatsapp.net'
+  ]),
+  ['6285555555555@s.whatsapp.net']
+)
+global.db = previousDb
+global.owner = previousOwner
 
 const inGroupJid = '6281234567827@s.whatsapp.net'
 const groupMetadata = {
