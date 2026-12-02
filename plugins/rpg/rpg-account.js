@@ -36,7 +36,7 @@ function getPhoneTokens(text) {
   return String(text || '').match(/\+?\d{7,15}/g) || []
 }
 
-function getTransferPair(m, conn, text, selfJid, users) {
+export function getTransferPair(m, conn, text, selfJid, users) {
   const mentions = (m.mentionedJid || [])
     .map(jid => getAccountKey(users, normalizeJid(conn, jid)))
     .filter(Boolean)
@@ -47,7 +47,7 @@ function getTransferPair(m, conn, text, selfJid, users) {
   if (quoted && mentions.length) return { source: quoted, target: mentions[0] }
   if (mentions.length > 1) return { source: mentions[0], target: mentions[1] }
   if (quoted) return { source: quoted, target: selfJid }
-  if (mentions.length === 1) return { source: selfJid, target: mentions[0] }
+  if (mentions.length === 1) return { source: mentions[0], target: selfJid }
 
   const phoneTokens = getPhoneTokens(text)
   if (phoneTokens.length > 1) {
@@ -271,7 +271,7 @@ let handler = async (m, { conn, text = '', usedPrefix = '.', command, isOwner })
         `Format:\n` +
         `> *${usedPrefix}rpguser* — cek status akun sendiri\n` +
         `> *${usedPrefix}rpguser off/on [@tag/reply]* — nonaktifkan/aktifkan akun\n` +
-        `> *${usedPrefix}rpgtransfer [@tujuan]* — salin akun sendiri ke tujuan\n` +
+        `> *${usedPrefix}rpgtransfer @sumber* — pindahkan sumber ke akun Owner/Co-Owner yang menjalankan perintah\n` +
         `> *${usedPrefix}rpgtransfer @sumber @tujuan* — pindahkan akun antar pengguna\n` +
         `> *${usedPrefix}rpgtransfer list [@akun]* — daftar backup\n` +
         `> *${usedPrefix}rpgtransfer restore [kode] [@akun]* — pulihkan backup`
@@ -358,9 +358,9 @@ let handler = async (m, { conn, text = '', usedPrefix = '.', command, isOwner })
   if (!pair) {
     return m.reply(
       `Format:\n` +
-      `> *${usedPrefix}rpgtransfer @tujuan* — pindahkan data sendiri ke tujuan\n` +
+      `> *${usedPrefix}rpgtransfer @sumber* — pindahkan sumber ke akun Owner/Co-Owner yang menjalankan perintah\n` +
       `> *${usedPrefix}rpgtransfer @sumber @tujuan* — pindahkan antar pengguna\n` +
-      `> Reply pesan sumber lalu jalankan *${usedPrefix}rpgtransfer* untuk memindah ke akun Owner\n` +
+      `> Reply pesan sumber lalu jalankan *${usedPrefix}rpgtransfer* untuk memindah ke akunmu\n` +
       `> Bisa juga gunakan dua nomor: *${usedPrefix}rpgtransfer nomor_lama nomor_baru*`
     )
   }
@@ -394,7 +394,7 @@ let handler = async (m, { conn, text = '', usedPrefix = '.', command, isOwner })
 }
 
 handler.help = [
-  'rpgtransfer [@tujuan] (pindahkan RPG ke akun lain)',
+  'rpgtransfer @sumber (pindahkan RPG sumber ke akun Owner/Co-Owner)',
   'rpgtransfer @sumber @tujuan',
   'rpgtransfer list/restore [kode] [@akun]',
   'rpguser [off/on] [@tag/reply]'
