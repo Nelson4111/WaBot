@@ -5,6 +5,7 @@ import {
   getRpgAccountBackups,
   isRpgAccountDisabled,
   prepareRpgAccountRestore,
+  prepareRpgAccountReset,
   prepareRpgAccountTransfer,
   summarizeRpgAccount
 } from '../../lib/rpgAccount.js'
@@ -77,7 +78,8 @@ function accountLabel(jid) {
 }
 
 function formatSummary(summary) {
-  return `Level *${summary.level}* · Saldo *${summary.money}* · ` +
+  return `Level *${summary.level}* · Saldo *${summary.money}* · Bank *${summary.bank}* · ` +
+    `Pets *${summary.pets}* · Rship *${summary.relationships}* · ` +
     `Tumpukan item *${summary.itemStacks}* (${summary.itemUnits} unit) · ` +
     `Riwayat *${summary.historyEntries}*`
 }
@@ -126,12 +128,12 @@ async function requestConfirmation(m, conn, usedPrefix, data, request, prompt) {
   return sendRpgConfirmButtons(conn, m, {
     text: prompt,
     fallbackText:
-      `${prompt}\n\n> Konfirmasi: *${usedPrefix}rpgaccount confirm ${token}*\n` +
-      `> Batal: *${usedPrefix}rpgaccount cancel ${token}*`,
+      `${prompt}\n\n> ${request.acceptText || 'Konfirmasi'}: *${usedPrefix}rpgaccount confirm ${token}*\n` +
+      `> ${request.cancelText || 'Batal'}: *${usedPrefix}rpgaccount cancel ${token}*`,
     title: '✦ KONFIRMASI DATA RPG ✦',
-    acceptText: '✅ Ya, lanjutkan',
+    acceptText: request.acceptText || '✅ Ya, lanjutkan',
     acceptCommand: `${usedPrefix}rpgaccount confirm ${token}`,
-    cancelText: '↩️ Batalkan',
+    cancelText: request.cancelText || '↩️ Batalkan',
     cancelCommand: `${usedPrefix}rpgaccount cancel ${token}`,
     mentions: request.mentions || []
   })
@@ -140,13 +142,18 @@ async function requestConfirmation(m, conn, usedPrefix, data, request, prompt) {
 async function handleConfirmation(m, { conn, text, usedPrefix, isOwner, selfJid, data }) {
   const [action, token, ...extra] = String(text || '').trim().split(/\s+/).filter(Boolean)
   if (!['confirm', 'cancel'].includes(String(action || '').toLowerCase())) return null
-  if (!isOwner) return m.reply('❌ Hanya Owner yang dapat mengonfirmasi perubahan data RPG.')
   if (!token || extra.length) return m.reply(`Format: *${usedPrefix}rpgaccount ${action} <kode>*`)
 
   const confirmations = getConfirmations(data)
   const pending = confirmations[token]
   if (!pending || pending.requestedBy !== selfJid) {
     return m.reply('❌ Konfirmasi tidak ditemukan atau bukan milik akunmu.')
+  }
+  const selfServiceConfirmation = pending.selfService === true &&
+    pending.target === selfJid &&
+    ['restore', 'reset'].includes(pending.action)
+  if (!isOwner && !selfServiceConfirmation) {
+    return m.reply('❌ Hanya Owner yang dapat mengonfirmasi perubahan data RPG.')
   }
   if (Date.now() - Number(pending.createdAt) > CONFIRMATION_TTL) {
     delete confirmations[token]
@@ -168,6 +175,8 @@ async function handleConfirmation(m, { conn, text, usedPrefix, isOwner, selfJid,
       result = prepareRpgAccountTransfer(data, pending.source, pending.target, selfJid)
     } else if (pending.action === 'restore') {
       result = prepareRpgAccountRestore(data, pending.target, pending.backupId)
+    } else if (pending.action === 'reset') {
+      result = prepareRpgAccountReset(data, pending.target)
     } else if (pending.action === 'toggle') {
       const account = data.users?.[pending.target]
       if (!account) throw new Error('Akun target tidak ditemukan.')
@@ -208,6 +217,7 @@ async function handleConfirmation(m, { conn, text, usedPrefix, isOwner, selfJid,
       `> Data sebelum: ${formatSummary(result.before)}\n` +
       `> Data sesudah: ${formatSummary(result.after)}\n` +
       `> Catatan terkait: *${result.externalCount}*\n` +
+      `> Fitnah tertunda dibatalkan dan taruhan dikembalikan: *${result.cancelledPendingCount}*\n` +
       `> Backup data tujuan: *${result.backupId}*`,
       null,
       { mentions: [pending.source, pending.target] }
@@ -215,11 +225,26 @@ async function handleConfirmation(m, { conn, text, usedPrefix, isOwner, selfJid,
   }
   if (pending.action === 'restore') {
     return m.reply(
-      `✅ *BACKUP RPG BERHASIL DIPULIHKAN*\n\n` +
+      `${pending.selfService ? '↩️ *DATA SEBELUM TRANSFER DIPULIHKAN*' : '✅ *BACKUP RPG BERHASIL DIPULIHKAN*'}\n\n` +
       `> Akun: ${accountLabel(pending.target)}\n` +
       `> Data sebelum: ${formatSummary(result.before)}\n` +
       `> Data sesudah: ${formatSummary(result.after)}\n` +
-      `> Catatan dipulihkan: *${result.externalCount}*`,
+      `> Catatan dipulihkan: *${result.externalCount}*` +
+      `${pending.selfService ? '\n> Akun sumber tetap dinonaktifkan.' : ''}`,
+      null,
+      { mentions: [pending.target] }
+    )
+  }
+  if (pending.action === 'reset') {
+    return m.reply(
+      `✅ *AKUN RPG DISETEL ULANG*\n\n` +
+      `> Akun: ${accountLabel(pending.target)}\n` +
+      `> Data sebelum: ${formatSummary(result.before)}\n` +
+      `> Data sesudah: ${formatSummary(result.after)}\n` +
+      `> Catatan terkait dibersihkan: *${result.externalCount}*\n` +
+      `> Fitnah tertunda dibatalkan dan taruhan dikembalikan: *${result.cancelledPendingCount}*\n` +
+      `> Akun lama tidak dihapus; backup Owner: *${result.backupId}*\n\n` +
+      `Akun sekarang aktif kembali dan dapat memulai RPG dari awal.`,
       null,
       { mentions: [pending.target] }
     )
@@ -232,7 +257,6 @@ async function handleConfirmation(m, { conn, text, usedPrefix, isOwner, selfJid,
 }
 
 let handler = async (m, { conn, text = '', usedPrefix = '.', command, isOwner }) => {
-  if (!isOwner) return m.reply('❌ Fitur pengelolaan akun RPG hanya dapat digunakan Owner.')
   const data = global.db?.data
   if (!data || !data.users) return m.reply('❌ Database akun belum tersedia.')
 
@@ -241,11 +265,77 @@ let handler = async (m, { conn, text = '', usedPrefix = '.', command, isOwner })
   const args = String(text).trim().split(/\s+/).filter(Boolean)
   const action = String(command || '').toLowerCase()
   const firstArg = String(args[0] || '').toLowerCase()
+  const selfServiceAction = action === 'rpgreset' ||
+    (action === 'rpgtransfer' && ['batal', 'kembali'].includes(firstArg)) ||
+    (action === 'rpgaccount' && ['confirm', 'cancel'].includes(firstArg))
+  if (!isOwner && !selfServiceAction) {
+    return m.reply('❌ Fitur pengelolaan akun RPG hanya dapat digunakan Owner.')
+  }
 
   const confirmationResult = await handleConfirmation(m, {
     conn, text, usedPrefix, isOwner, selfJid, data
   })
   if (confirmationResult !== null) return confirmationResult
+
+  if (action === 'rpgreset') {
+    if (args.length) return m.reply(`Format: *${usedPrefix}rpgreset* — reset RPG akun sendiri.`)
+    const account = users[selfJid]
+    if (!account) return m.reply('❌ Akunmu belum terdaftar di database RPG.')
+    const after = summarizeRpgAccount({ money: '0', rpg: { level: 0, exp: 0, bank: '0' } })
+    return requestConfirmation(m, conn, usedPrefix, data, {
+      action: 'reset',
+      target: selfJid,
+      requestedBy: selfJid,
+      selfService: true,
+      mentions: [selfJid]
+    },
+    `╭─❏「 ♻️ KONFIRMASI RESET RPG 」❏\n` +
+    `│ Akun: ${accountLabel(selfJid)}\n` +
+    `╰─━━━━━━━━━━━━━━─\n\n` +
+    `DATA SEBELUM\n> ${formatSummary(summarizeRpgAccount(account))}\n\n` +
+    `DATA SESUDAH\n> ${formatSummary(after)}\n\n` +
+    `Semua progres, item, bank, pets, Rship, catatan kriminal, dan status penjara RPG akunmu akan direset.\n` +
+    `Fitnah yang sedang berjalan akan dibatalkan dan taruhannya dikembalikan.\n` +
+    `Identitas, profil, pengaturan, dan hak akun tetap dipertahankan. Backup hanya dapat dipulihkan Owner.\n` +
+    `Konfirmasi berlaku selama 2 menit.`,
+    ).catch(error => {
+      console.error('[RPG account reset request failed]', error?.message || error)
+      return m.reply(`❌ Konfirmasi reset gagal disimpan: ${error.message}`)
+    })
+  }
+
+  if (action === 'rpgtransfer' && ['batal', 'kembali'].includes(firstArg)) {
+    if (args.length !== 1) return m.reply(`Format: *${usedPrefix}rpgtransfer kembali* — pulihkan data akunmu sebelum transfer terakhir.`)
+    const backupId = users[selfJid]?.rpgLastTransferBackupId
+    const backup = getRpgAccountBackups(data, selfJid)
+      .find(item => item.id === backupId && item.kind === 'transfer' && !item.restoredAt)
+    if (!backup) return m.reply('ℹ️ Tidak ada transfer aktif yang dapat dibatalkan untuk akunmu.')
+    const before = summarizeRpgAccount(users[selfJid])
+    const after = summarizeRpgAccount(backup.accountExisted ? backup.account : null)
+    return requestConfirmation(m, conn, usedPrefix, data, {
+      action: 'restore',
+      target: selfJid,
+      backupId: backup.id,
+      requestedBy: selfJid,
+      selfService: true,
+      acceptText: '✅ Ya, pulihkan data lama',
+      cancelText: '❌ Tidak, tetap gunakan data sekarang',
+      mentions: [selfJid]
+    },
+    `╭─❏「 ↩️ KEMBALI KE DATA SEBELUM TRANSFER 」❏\n` +
+    `│ Akun: ${accountLabel(selfJid)}\n` +
+    `│ Backup: *${backup.id}*\n` +
+    `╰─━━━━━━━━━━━━━━─\n\n` +
+    `DATA SEKARANG\n> ${formatSummary(before)}\n\n` +
+    `DATA SEBELUM TRANSFER\n> ${formatSummary(after)}\n\n` +
+    `Jika memilih YA, data akunmu dan catatan RPG terkait akan dikembalikan ke kondisi sebelum transfer.\n` +
+    `Jika memilih TIDAK, data sekarang tidak berubah. Akun sumber tetap dinonaktifkan.\n` +
+    `Konfirmasi berlaku selama 2 menit.`,
+    ).catch(error => {
+      console.error('[RPG transfer cancellation request failed]', error?.message || error)
+      return m.reply(`❌ Permintaan pembatalan gagal disimpan: ${error.message}`)
+    })
+  }
 
   if (action === 'rpguser' || action === 'rpgdisable' || action === 'rpgenable') {
     const subAction = action === 'rpgdisable'
@@ -274,7 +364,9 @@ let handler = async (m, { conn, text = '', usedPrefix = '.', command, isOwner })
         `> *${usedPrefix}rpgtransfer @sumber* — pindahkan sumber ke akun Owner/Co-Owner yang menjalankan perintah\n` +
         `> *${usedPrefix}rpgtransfer @sumber @tujuan* — pindahkan akun antar pengguna\n` +
         `> *${usedPrefix}rpgtransfer list [@akun]* — daftar backup\n` +
-        `> *${usedPrefix}rpgtransfer restore [kode] [@akun]* — pulihkan backup`
+        `> *${usedPrefix}rpgtransfer restore [kode] [@akun]* — pulihkan backup\n` +
+        `> *${usedPrefix}rpgtransfer kembali* — pulihkan data sendiri sebelum transfer\n` +
+        `> *${usedPrefix}rpgreset* — reset RPG sendiri dengan konfirmasi`
       )
     }
     if (!account) return m.reply('❌ Akun target belum terdaftar di database.')
@@ -386,6 +478,7 @@ let handler = async (m, { conn, text = '', usedPrefix = '.', command, isOwner })
   `> Data tujuan lama akan di-backup sebelum diganti.\n` +
   `> Sumber tetap tersimpan, tetapi akun RPG-nya akan dinonaktifkan.\n` +
   `> Hak Owner/Premium dan identitas akun tujuan tidak ikut berubah.\n\n` +
+  `> Fitnah yang sedang berjalan melibatkan akun ini akan dibatalkan dan taruhannya dikembalikan.\n\n` +
   `Konfirmasi berlaku selama 2 menit.`,
   ).catch(error => {
     console.error('[RPG account transfer request failed]', error?.message || error)
@@ -396,10 +489,11 @@ let handler = async (m, { conn, text = '', usedPrefix = '.', command, isOwner })
 handler.help = [
   'rpgtransfer @sumber (pindahkan RPG sumber ke akun Owner/Co-Owner)',
   'rpgtransfer @sumber @tujuan',
+  'rpgtransfer kembali (pulihkan data sendiri sebelum transfer; alias: batal)',
   'rpgtransfer list/restore [kode] [@akun]',
+  'rpgreset (reset RPG akun sendiri)',
   'rpguser [off/on] [@tag/reply]'
 ]
 handler.tags = ['rpg']
-handler.command = /^(rpgaccount|rpgtransfer|rpgcopy|rpguser|rpgdisable|rpgenable)$/i
-handler.owner = true
+handler.command = /^(rpgaccount|rpgtransfer|rpgcopy|rpguser|rpgdisable|rpgenable|rpgreset)$/i
 export default handler
