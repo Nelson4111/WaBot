@@ -1,6 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import { VOICE_NOTE_GROUPS, VOICE_NOTE_DIR, MIME_TYPES, prepareVoiceNote } from '../../lib/voice-noteData.js'
+import { isSuspendedOwnerNumber } from '../../lib/ownerAccess.js'
 
 const isVoiceCategoryEnabled = (chatId, category) => {
   if (!category) return true
@@ -91,6 +92,7 @@ function isUserMuted(jid) {
 }
 
 function userHasAccess(m, isOwner = false) {
+  if (isSuspendedOwnerNumber(m.sender || m.from)) return false
   if (isOwner) return true
   const sender = m.sender || m.from || ''
   const list = global.rpgPanelVoiceAccess || global.rpgPanelUsers || []
