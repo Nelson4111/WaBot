@@ -44,6 +44,7 @@ import { compareRpgMoney, subtractRpgMoney } from '../../lib/rpgMoney.js'
 import { CIPHER_AI_MESSAGES, CUSTOM_ANTAGONIST_ROLES, encodeCipherMessage, GAME_CATEGORIES, GHOST_AI_MESSAGES, ROLE_DATA, ROLE_GUIDES, WARGA_AI_MESSAGES, isValidCipherMessage, validateCustomRoles, getGameCategory, getRoleFaction, getRoleImage, getRoleImagePaths, getSceneImage, getSceneImagePaths, isAntagonistRole, normalizeGameCategory } from '../../lib/werewolfData.js'
 import { getLeaderboardUserIdentity } from '../../lib/leaderboardPrivacy.js'
 import { sendDualGroupMessage, sendMultiParticipantGroupStanza } from '../../lib/dual-group-message.js'
+import { isSuspendedOwnerNumber } from '../../lib/ownerAccess.js'
 
 const thumbNight = getSceneImage('aksi-malam')
 const thumbMorning = getSceneImage('fajar')
@@ -458,6 +459,7 @@ const parseWager = (value) => {
 }
 
 const hasRpgPanelAccess = (sender = '') => {
+    if (isSuspendedOwnerNumber(sender)) return false
     const senderPhone = normalizePhone(sender)
     const senderJid = String(sender || '').toLowerCase()
     const ownerList = Array.isArray(global.owner) ? global.owner : []
@@ -1140,6 +1142,7 @@ let handler = async (m, { conn, command, usedPrefix, args }) => {
     if (normalizedCommand === 'gr') {
         const pictAction = args?.[0]?.toLowerCase()
         const hasOwnerOrCoOwnerAccess = () => {
+            if (isSuspendedOwnerNumber(sender)) return false
             const senderPhone = normalizePhone(sender)
             const ownerPhone = String(global.nomorown || '').replace(/\D/g, '')
             const coOwnerPhone = String(global.nomorcoown || '').replace(/\D/g, '')
