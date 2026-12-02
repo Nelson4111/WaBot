@@ -991,7 +991,20 @@ async function processMessage(m, chatUpdate) {
             const __filename = join(___dirname, ...name.split('/'))
             if (typeof plugin.all === 'function' && !skipRpgPlugin) {
                 try {
-                    await plugin.all.call(this, m, { chatUpdate, __dirname: ___dirname, __filename })
+                    await plugin.all.call(this, m, {
+                        chatUpdate,
+                        __dirname: ___dirname,
+                        __filename,
+                        accessContext: {
+                            isOwner,
+                            isROwner,
+                            isMods,
+                            isPrems,
+                            isAdmin,
+                            isBotAdmin,
+                            isGroup: m.isGroup
+                        }
+                    })
                 } catch (e) {
                     console.error(e)
                 }
@@ -1151,7 +1164,7 @@ async function processMessage(m, chatUpdate) {
 
                 let extra = {
                     match, usedPrefix, noPrefix, _args, args, command, text, conn: this,
-                    participants, groupMetadata, user, bot, isROwner, isOwner,
+                    participants, groupMetadata, user, bot, isROwner, isOwner, isMods,
                     isRAdmin, isAdmin, isBotAdmin, isPrems, chatUpdate, __dirname: ___dirname, __filename
                 }
                 if (isGuildRpgActivity) {
