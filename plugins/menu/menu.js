@@ -32,7 +32,7 @@ const formatDuration = (ms) => {
     return `${minutes} Menit`
 }
 
-let handler = async (m, { conn, text, usedPrefix: _p, command, isOwner }) => {
+let handler = async (m, { conn, text, usedPrefix: _p, command, isOwner, isROwner, isMods, isAdmin, isBotAdmin, isPrems }) => {
   // Jika user mengetik .help <nama_fitur / kata_kunci> (atau .? <fitur>),
   // ambil tutorial & penjelasan langsung dari file plugin terkait (Single Source of Truth)!
   if (text && text.trim() && /^(help|\?|menu)$/i.test(command)) {
@@ -40,7 +40,9 @@ let handler = async (m, { conn, text, usedPrefix: _p, command, isOwner }) => {
     // Jangan intercept jika argumennya adalah sub-menu kategori yang ditangani plugin lain
     if (!/^(all|utama|main)$/i.test(query)) {
       const { pluginKnowledgeIndex } = await import('../../lib/ai/knowledge/PluginKnowledgeIndex.js')
-      const helpCard = pluginKnowledgeIndex.formatHelpLookupResponse(query, _p, { isOwner })
+      const helpCard = pluginKnowledgeIndex.formatHelpLookupResponse(query, _p, {
+        isOwner, isROwner, isMods, isAdmin, isBotAdmin, isPrems, isGroup: m.isGroup
+      })
       if (helpCard) {
         return m.reply(helpCard)
       }
