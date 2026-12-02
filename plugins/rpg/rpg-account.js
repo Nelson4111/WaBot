@@ -78,10 +78,15 @@ function accountLabel(jid) {
 }
 
 function formatSummary(summary) {
-  return `Level *${summary.level}* · Saldo *${summary.money}* · Bank *${summary.bank}* · ` +
-    `Pets *${summary.pets}* · Rship *${summary.relationships}* · ` +
-    `Tumpukan item *${summary.itemStacks}* (${summary.itemUnits} unit) · ` +
-    `Riwayat *${summary.historyEntries}*`
+  return [
+    `> Level: *${summary.level}*`,
+    `> Saldo: *${summary.money}*`,
+    `> Bank: *${summary.bank}*`,
+    `> Pets: *${summary.pets}*`,
+    `> Rship: *${summary.relationships}*`,
+    `> Tumpukan item: *${summary.itemStacks}* (${summary.itemUnits} unit)`,
+    `> Riwayat: *${summary.historyEntries}*`
+  ].join('\n')
 }
 
 function getConfirmations(data) {
@@ -214,8 +219,8 @@ async function handleConfirmation(m, { conn, text, usedPrefix, isOwner, selfJid,
       `✅ *DATA RPG BERHASIL DIPINDAHKAN*\n\n` +
       `> Sumber: ${accountLabel(pending.source)} (dinonaktifkan)\n` +
       `> Tujuan: ${accountLabel(pending.target)}\n` +
-      `> Data sebelum: ${formatSummary(result.before)}\n` +
-      `> Data sesudah: ${formatSummary(result.after)}\n` +
+      `DATA TUJUAN SEBELUM\n${formatSummary(result.before)}\n\n` +
+      `DATA TUJUAN SESUDAH\n${formatSummary(result.after)}\n` +
       `> Catatan terkait: *${result.externalCount}*\n` +
       `> Fitnah tertunda dibatalkan dan taruhan dikembalikan: *${result.cancelledPendingCount}*\n` +
       `> Backup data tujuan: *${result.backupId}*`,
@@ -227,8 +232,8 @@ async function handleConfirmation(m, { conn, text, usedPrefix, isOwner, selfJid,
     return m.reply(
       `${pending.selfService ? '↩️ *DATA SEBELUM TRANSFER DIPULIHKAN*' : '✅ *BACKUP RPG BERHASIL DIPULIHKAN*'}\n\n` +
       `> Akun: ${accountLabel(pending.target)}\n` +
-      `> Data sebelum: ${formatSummary(result.before)}\n` +
-      `> Data sesudah: ${formatSummary(result.after)}\n` +
+      `DATA SEBELUM\n${formatSummary(result.before)}\n\n` +
+      `DATA SESUDAH\n${formatSummary(result.after)}\n` +
       `> Catatan dipulihkan: *${result.externalCount}*` +
       `${pending.selfService ? '\n> Akun sumber tetap dinonaktifkan.' : ''}`,
       null,
@@ -239,8 +244,8 @@ async function handleConfirmation(m, { conn, text, usedPrefix, isOwner, selfJid,
     return m.reply(
       `✅ *AKUN RPG DISETEL ULANG*\n\n` +
       `> Akun: ${accountLabel(pending.target)}\n` +
-      `> Data sebelum: ${formatSummary(result.before)}\n` +
-      `> Data sesudah: ${formatSummary(result.after)}\n` +
+      `DATA SEBELUM\n${formatSummary(result.before)}\n\n` +
+      `DATA SESUDAH\n${formatSummary(result.after)}\n` +
       `> Catatan terkait dibersihkan: *${result.externalCount}*\n` +
       `> Fitnah tertunda dibatalkan dan taruhan dikembalikan: *${result.cancelledPendingCount}*\n` +
       `> Akun lama tidak dihapus; backup Owner: *${result.backupId}*\n\n` +
@@ -292,8 +297,8 @@ let handler = async (m, { conn, text = '', usedPrefix = '.', command, isOwner })
     `╭─❏「 ♻️ KONFIRMASI RESET RPG 」❏\n` +
     `│ Akun: ${accountLabel(selfJid)}\n` +
     `╰─━━━━━━━━━━━━━━─\n\n` +
-    `DATA SEBELUM\n> ${formatSummary(summarizeRpgAccount(account))}\n\n` +
-    `DATA SESUDAH\n> ${formatSummary(after)}\n\n` +
+    `DATA SEBELUM\n${formatSummary(summarizeRpgAccount(account))}\n\n` +
+    `DATA SESUDAH\n${formatSummary(after)}\n\n` +
     `Semua progres, item, bank, pets, Rship, catatan kriminal, dan status penjara RPG akunmu akan direset.\n` +
     `Fitnah yang sedang berjalan akan dibatalkan dan taruhannya dikembalikan.\n` +
     `Identitas, profil, pengaturan, dan hak akun tetap dipertahankan. Backup hanya dapat dipulihkan Owner.\n` +
@@ -326,8 +331,8 @@ let handler = async (m, { conn, text = '', usedPrefix = '.', command, isOwner })
     `│ Akun: ${accountLabel(selfJid)}\n` +
     `│ Backup: *${backup.id}*\n` +
     `╰─━━━━━━━━━━━━━━─\n\n` +
-    `DATA SEKARANG\n> ${formatSummary(before)}\n\n` +
-    `DATA SEBELUM TRANSFER\n> ${formatSummary(after)}\n\n` +
+    `DATA SEKARANG\n${formatSummary(before)}\n\n` +
+    `DATA SEBELUM TRANSFER\n${formatSummary(after)}\n\n` +
     `Jika memilih YA, data akunmu dan catatan RPG terkait akan dikembalikan ke kondisi sebelum transfer.\n` +
     `Jika memilih TIDAK, data sekarang tidak berubah. Akun sumber tetap dinonaktifkan.\n` +
     `Konfirmasi berlaku selama 2 menit.`,
@@ -437,8 +442,8 @@ let handler = async (m, { conn, text = '', usedPrefix = '.', command, isOwner })
     `│ Akun: ${accountLabel(target)}\n` +
     `│ Backup: *${backup.id}*\n` +
     `╰─━━━━━━━━━━━━━━─\n\n` +
-    `Data sebelum: ${formatSummary(before)}\n` +
-    `Data sesudah: ${formatSummary(after)}\n\n` +
+    `DATA SEBELUM\n${formatSummary(before)}\n\n` +
+    `DATA SESUDAH\n${formatSummary(after)}\n\n` +
     `Data akun tujuan akan diganti sesuai backup. Konfirmasi berlaku selama 2 menit.`,
     ).catch(error => {
       console.error('[RPG account restore request failed]', error?.message || error)
@@ -473,8 +478,8 @@ let handler = async (m, { conn, text = '', usedPrefix = '.', command, isOwner })
   `│ Sumber: ${accountLabel(pair.source)}\n` +
   `│ Tujuan: ${accountLabel(pair.target)}\n` +
   `╰─━━━━━━━━━━━━━━─\n\n` +
-  `DATA TUJUAN SEBELUM\n> ${targetExists ? formatSummary(targetSummary) : 'Akun belum memiliki data RPG'}\n\n` +
-  `DATA TUJUAN SESUDAH\n> ${formatSummary(sourceSummary)}\n\n` +
+  `DATA TUJUAN SEBELUM\n${targetExists ? formatSummary(targetSummary) : '> Akun belum memiliki data RPG'}\n\n` +
+  `DATA TUJUAN SESUDAH\n${formatSummary(sourceSummary)}\n\n` +
   `> Data tujuan lama akan di-backup sebelum diganti.\n` +
   `> Sumber tetap tersimpan, tetapi akun RPG-nya akan dinonaktifkan.\n` +
   `> Hak Owner/Premium dan identitas akun tujuan tidak ikut berubah.\n\n` +
