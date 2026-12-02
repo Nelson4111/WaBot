@@ -101,3 +101,19 @@ test('normalizes large relationship gift and child-care offer amounts', () => {
   assert.equal(data.users.player.rpg.rshipGiftDraft.amount, 43982362985705680000n)
   assert.equal(data.users.player.rpg.pendingChildFosterOffer.amount, 43982362985705680000n)
 })
+
+test('normalizes saved daily restreak costs at both user and RPG levels', () => {
+  const amount = '__RPG_BIGINT__:9007199254740993'
+  const data = {
+    users: {
+      player: {
+        dailyRestreakCost: amount,
+        rpg: { dailyRestreakCost: amount }
+      }
+    }
+  }
+
+  normalizeRpgMoneyData(data)
+  assert.equal(data.users.player.dailyRestreakCost, 9007199254740993n)
+  assert.equal(data.users.player.rpg.dailyRestreakCost, 9007199254740993n)
+})
