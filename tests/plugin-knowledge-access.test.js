@@ -26,11 +26,14 @@ test('AI feature lookup withholds owner commands and refuses direct help lookup'
     assert.equal(index.getRestrictedCommand(query, {})?.primaryCmd, 'transferdb')
     assert.deepEqual(index.searchRelevantPlugins(query), [])
     assert.equal(index.buildAIPluginContext(query), '')
-    assert.equal(index.formatHelpLookupResponse('transferdb'), index.getAccessDeniedResponse())
+    const restrictedCommand = index.getRestrictedCommand(query, {})
+    assert.equal(index.formatHelpLookupResponse('transferdb'), 'Perintah ini khusus untuk Owner.')
+    assert.equal(index.getAccessDeniedResponse(restrictedCommand), 'Perintah ini khusus untuk Owner.')
+    assert.doesNotMatch(index.formatHelpLookupResponse('transferdb'), /Nenel|jadi kalau mau pakai/i)
 
     const retriever = new KnowledgeRetriever()
     assert.equal(retriever.getRestrictedCommand(query, {})?.primaryCmd, 'transferdb')
-    assert.equal(retriever.getAccessDeniedResponse(), index.getAccessDeniedResponse())
+    assert.equal(retriever.getAccessDeniedResponse(restrictedCommand), index.getAccessDeniedResponse(restrictedCommand))
 
     const ownerAccess = { isOwner: true, isROwner: true }
     assert.equal(index.getRestrictedCommand(query, ownerAccess), null)
@@ -67,6 +70,14 @@ test('command lookup respects admin, premium, and chat-context access', () => {
 
     assert.equal(index.getRestrictedCommand('privatetool', { isPrems: true, isGroup: true })?.primaryCmd, 'privatetool')
     assert.equal(index.getRestrictedCommand('privatetool', { isPrems: true, isGroup: false }), null)
+    assert.equal(
+      index.formatHelpLookupResponse('privatetool'),
+      'Perintah ini hanya bisa digunakan di chat pribadi dan khusus untuk pengguna Premium. Untuk info akses Premium, ketik *.donasi*.'
+    )
+    assert.equal(
+      index.formatHelpLookupResponse('privatetool', '!', { isGroup: false }),
+      'Perintah ini khusus untuk pengguna Premium. Untuk info akses Premium, ketik *!donasi*.'
+    )
   } finally {
     global.plugins = previousPlugins
   }

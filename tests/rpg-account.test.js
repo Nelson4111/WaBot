@@ -8,9 +8,11 @@ import {
   summarizeRpgAccount
 } from '../lib/rpgAccount.js'
 import { isSuspendedOwnerNumber } from '../lib/ownerAccess.js'
+import { getTransferPair } from '../plugins/rpg/rpg-account.js'
 
 const sourceJid = '6281111111111@s.whatsapp.net'
 const targetJid = '6282222222222@s.whatsapp.net'
+const ownerJid = '6289999999999@s.whatsapp.net'
 const source = {
   name: 'Sumber',
   premium: true,
@@ -98,6 +100,16 @@ assert.equal(Object.hasOwn(data.crime, rollbackTargetJid), false)
 
 assert.equal(isSuspendedOwnerNumber('082228638623@s.whatsapp.net', ['6282228638623']), true)
 assert.equal(isSuspendedOwnerNumber('6283170999122@s.whatsapp.net', ['6282228638623']), false)
+assert.deepEqual(
+  getTransferPair(
+    { mentionedJid: [sourceJid] },
+    { decodeJid: jid => jid },
+    '',
+    ownerJid,
+    { [sourceJid]: source, [ownerJid]: {} }
+  ),
+  { source: sourceJid, target: ownerJid }
+)
 const previousLids = global.lids
 global.lids = { '123456@lid': '6282228638623@s.whatsapp.net' }
 assert.equal(isSuspendedOwnerNumber('123456@lid', ['6282228638623']), true)
