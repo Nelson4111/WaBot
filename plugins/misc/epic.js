@@ -450,7 +450,7 @@ https://epicthemusical.com
 
 ═━━❖━ *CREDITS* ━❖━━═
 ⚔️ *Created by:* Eza
-📞 *Dev:* wa.me/6282228638623  
+📞 *Dev:* wa.me/${global.nomorcoown}  
 🌟 *Supported by:* Nelson
 
 ❝ *Begins your journey* ❞
@@ -968,7 +968,7 @@ Semua progress dimulai lagi dari nol.
 ╭❖─ *CREDITS* ─❖╮
 
 ⚔️ *Developer*: Eza
-📞 *Contact*: wa.me/6282228638623
+📞 *Contact*: wa.me/${global.nomorcoown}
 🤝 *Supported by*: Nelson
 
 ╰❖─ *FAN-MADE* ─❖╯`, { mentions: [user] })
