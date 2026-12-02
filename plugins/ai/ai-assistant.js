@@ -35,7 +35,7 @@ async function getAIService() {
     return _aiServicePromise;
 }
 
-let handler = async (m, { conn, text, usedPrefix, command }) => {
+let handler = async (m, { conn, text, usedPrefix, command, isOwner, isROwner, isMods, isAdmin, isBotAdmin, isPrems }) => {
     let qText = text || m.text;
     if (!qText) return m.reply(`Masukkan pertanyaan!\n\nContoh: *${usedPrefix + command} cara buat stiker suara* atau *${usedPrefix}aivn ceritakan lelucon*`);
     
@@ -43,11 +43,13 @@ let handler = async (m, { conn, text, usedPrefix, command }) => {
     let cleanPrompt = text?.replace(/--vn/gi, '').trim() || qText;
     
     const aiService = await getAIService();
-    await aiService.processMessage(conn, m, cleanPrompt, isVN);
+    await aiService.processMessage(conn, m, cleanPrompt, isVN, {
+        isOwner, isROwner, isMods, isAdmin, isBotAdmin, isPrems, isGroup: m.isGroup
+    });
 };
 
 // Auto-reply presisi untuk Group (Hanya aktif bila men-tag bot / me-reply pesan AI di grup)
-handler.all = async function (m) {
+handler.all = async function (m, { accessContext } = {}) {
     if (!m.text || m.isBaileys || m.fromMe) return;
     if (!m.isGroup) return; // Mode Aman: Jangan auto-reply di Private Chat untuk mencegah Error 463 & Timelock
 
@@ -78,7 +80,7 @@ handler.all = async function (m) {
     let cleanPrompt = text.replace(/--vn/gi, '').trim();
 
     const aiService = await getAIService();
-    await aiService.processMessage(this, m, cleanPrompt, isVN);
+    await aiService.processMessage(this, m, cleanPrompt, isVN, accessContext);
 };
 
 handler.help = ['ai <pertanyaan>', 'groq <pertanyaan>', 'aivn <pertanyaan>'];
