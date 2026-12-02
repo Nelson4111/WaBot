@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { PluginKnowledgeIndex } from '../lib/ai/knowledge/PluginKnowledgeIndex.js'
+import { KnowledgeRetriever } from '../lib/ai/knowledge/KnowledgeRetriever.js'
 
 function makePlugin(properties) {
   return Object.assign(function pluginHandler() {}, properties)
@@ -26,6 +27,10 @@ test('AI feature lookup withholds owner commands and refuses direct help lookup'
     assert.deepEqual(index.searchRelevantPlugins(query), [])
     assert.equal(index.buildAIPluginContext(query), '')
     assert.equal(index.formatHelpLookupResponse('transferdb'), index.getAccessDeniedResponse())
+
+    const retriever = new KnowledgeRetriever()
+    assert.equal(retriever.getRestrictedCommand(query, {})?.primaryCmd, 'transferdb')
+    assert.equal(retriever.getAccessDeniedResponse(), index.getAccessDeniedResponse())
 
     const ownerAccess = { isOwner: true, isROwner: true }
     assert.equal(index.getRestrictedCommand(query, ownerAccess), null)
