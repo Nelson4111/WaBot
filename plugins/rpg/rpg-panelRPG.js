@@ -3337,6 +3337,10 @@ if(!who) return m.reply('❌ Tag target dulu untuk cek inv')
     account.dailySavedAt = previousDayMs
     delete user.dailyBrokenStreak
     delete account.dailyBrokenStreak
+    delete user.dailyRestreakOfferDate
+    delete account.dailyRestreakOfferDate
+    delete user.dailyRestreakCost
+    delete account.dailyRestreakCost
     delete user.dailyRestreakDate
     delete account.dailyRestreakDate
     saveDB(wdb)
@@ -3352,6 +3356,10 @@ if(!who) return m.reply('❌ Tag target dulu untuk cek inv')
     account.dailyStreak = newStreak
     delete user.dailyBrokenStreak
     delete account.dailyBrokenStreak
+    delete user.dailyRestreakOfferDate
+    delete account.dailyRestreakOfferDate
+    delete user.dailyRestreakCost
+    delete account.dailyRestreakCost
     delete user.dailyRestreakDate
     delete account.dailyRestreakDate
     saveDB(wdb)

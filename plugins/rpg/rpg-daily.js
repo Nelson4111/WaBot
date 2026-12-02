@@ -246,6 +246,24 @@ function getDailyRewardBreakdown(rpgUser, balanceValue) {
   }
 }
 
+function clearDailyRestreakOffer(user) {
+  for (const key of ['dailyBrokenStreak', 'dailyRestreakOfferDate', 'dailyRestreakCost']) {
+    delete user[key]
+    if (user.rpg) delete user.rpg[key]
+  }
+}
+
+function getDailyRestreakCost(user, rpgUser, balance, streak) {
+  const savedCost = user.dailyRestreakCost ?? rpgUser?.dailyRestreakCost
+  const cost = savedCost == null
+    ? multiplyRpgMoney(getDailyRewardBreakdown(rpgUser, balance).total, 2 * streak)
+    : normalizeRpgMoney(savedCost)
+
+  user.dailyRestreakCost = cost
+  if (user.rpg) user.rpg.dailyRestreakCost = cost
+  return cost
+}
+
 let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
   const wdb = loadDB()
   if (!wdb.users) wdb.users = {}
@@ -272,6 +290,7 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
   user.lastDaily ??= rpgUser.lastDaily
   user.dailyBrokenStreak ??= rpgUser.dailyBrokenStreak
   user.dailyRestreakOfferDate ??= rpgUser.dailyRestreakOfferDate
+  user.dailyRestreakCost ??= rpgUser.dailyRestreakCost
   user.dailyRestreakDate ??= rpgUser.dailyRestreakDate
 
   const subcommand = String(text).trim().toLowerCase()
@@ -334,12 +353,7 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
     const offerAvailable = previousStreak > 0 && user.dailyDate === today && offerDate === today
     if (!offerAvailable) {
       if (previousStreak > 0 && offerDate !== today) {
-        delete user.dailyBrokenStreak
-        delete user.dailyRestreakOfferDate
-        if (user.rpg) {
-          delete user.rpg.dailyBrokenStreak
-          delete user.rpg.dailyRestreakOfferDate
-        }
+        clearDailyRestreakOffer(user)
         await saveDB(wdb)
       }
       return m.reply(
@@ -352,10 +366,10 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
       )
     }
 
-    const dailyReward = getDailyRewardBreakdown(rpgUser, wdb.money[senderKey]).total
-    const cost = multiplyRpgMoney(dailyReward, 2 * previousStreak)
     const balance = normalizeRpgMoney(wdb.money[senderKey])
+    const cost = getDailyRestreakCost(user, rpgUser, balance, previousStreak)
     if (compareRpgMoney(balance, cost) < 0) {
+      await saveDB(wdb)
       return m.reply(
         `╭─❏「 🔥 DAILY RESTREAK 」❏\n` +
         `│ ❌ *SALDO BELUM MENCUKUPI*\n` +
@@ -368,13 +382,8 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
 
     wdb.money[senderKey] = subtractRpgMoney(balance, cost)
     user.dailyStreak = previousStreak
-    delete user.dailyBrokenStreak
-    delete user.dailyRestreakOfferDate
-    if (user.rpg) {
-      user.rpg.dailyStreak = previousStreak
-      delete user.rpg.dailyBrokenStreak
-      delete user.rpg.dailyRestreakOfferDate
-    }
+    clearDailyRestreakOffer(user)
+    if (user.rpg) user.rpg.dailyStreak = previousStreak
     await saveDB(wdb)
     const nextStep = 'Streak tersambung kembali. Klaim daily besok untuk melanjutkannya.'
     return m.reply(
@@ -389,12 +398,7 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
   }
 
   if (user.dailyRestreakOfferDate && user.dailyRestreakOfferDate !== today) {
-    delete user.dailyBrokenStreak
-    delete user.dailyRestreakOfferDate
-    if (user.rpg) {
-      delete user.rpg.dailyBrokenStreak
-      delete user.rpg.dailyRestreakOfferDate
-    }
+    clearDailyRestreakOffer(user)
     await saveDB(wdb)
   }
 
@@ -423,7 +427,7 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
     if (diffDays === 1) {
       // Klaim berturut-turut di hari berikutnya
       user.dailyStreak = (Number(user.dailyStreak) || 0) + 1
-      delete user.dailyBrokenStreak
+      clearDailyRestreakOffer(user)
     } else if (diffDays === 2) {
       // Terlewat 1 hari - Cek Streak Freeze
       const freezeCount = Number(user.streakFreeze || user.inventory?.streak_freeze || 0)
@@ -441,6 +445,8 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
       } else {
         user.dailyBrokenStreak = Number(user.dailyStreak) || 0
         user.dailyRestreakOfferDate = today
+        delete user.dailyRestreakCost
+        if (user.rpg) delete user.rpg.dailyRestreakCost
         user.dailyStreak = 1
         streakInfo = `\n⚠️ *Streak Terputus*: Terakhir klaim ${previousClaimDate} (terlewat 1 hari). Streak dimulai kembali dari 1.`
       }
@@ -451,18 +457,18 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
       } else {
         user.dailyBrokenStreak = Number(user.dailyStreak) || 0
         user.dailyRestreakOfferDate = today
+        delete user.dailyRestreakCost
+        if (user.rpg) delete user.rpg.dailyRestreakCost
         user.dailyStreak = 1
         streakInfo = `\n⚠️ *Streak Terputus*: Terakhir klaim ${previousClaimDate} (terlewat ${diffDays - 1} hari). Streak dimulai kembali dari 1.`
       }
     } else {
       user.dailyStreak = Number(user.dailyStreak) || 1
-      delete user.dailyBrokenStreak
-      delete user.dailyRestreakOfferDate
+      clearDailyRestreakOffer(user)
     }
   } else {
     user.dailyStreak = 1
-    delete user.dailyBrokenStreak
-    delete user.dailyRestreakOfferDate
+    clearDailyRestreakOffer(user)
   }
 
   user.dailyDate = today
@@ -493,6 +499,9 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
     abilityBonus: dailyAbilityAdjustment,
     total: dailyReward
   } = dailyBreakdown
+  if (user.dailyBrokenStreak && user.dailyRestreakOfferDate === today) {
+    getDailyRestreakCost(user, rpgUser, currentBalance, user.dailyBrokenStreak)
+  }
   let weekly = 0
   let weeklyDifficultyAdjustment = 0
   let weeklyAbilityAdjustment = 0
@@ -614,8 +623,12 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
   cap += `> ↳ Klaim berikutnya tersedia besok setelah pukul 00:00 WIB!`
 
   if (user.dailyBrokenStreak && user.dailyRestreakOfferDate === today) {
-    const dailyReward = getDailyRewardBreakdown(rpgUser, wdb.money[senderKey]).total
-    const restreakCost = multiplyRpgMoney(dailyReward, 2 * user.dailyBrokenStreak)
+    const restreakCost = getDailyRestreakCost(
+      user,
+      rpgUser,
+      wdb.money[senderKey],
+      user.dailyBrokenStreak
+    )
     cap += `\n\n🔥 Pulihkan streak ${user.dailyBrokenStreak} hari hari ini seharga *${formatRpgMoney(restreakCost)}*.\n` +
       `Kesempatan berakhir saat hari berganti.`
     return sendRpgButtons(conn, {
