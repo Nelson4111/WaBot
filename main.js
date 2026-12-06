@@ -109,6 +109,7 @@ const {
   useMultiFileAuthState,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   makeCacheableSignalKeyStore,
   Browsers
 } = Baileys
@@ -302,7 +303,50 @@ var question = function (text) {
 const rl = readline.createInterface({ input: process.stdin, output: process.stdout })
 //const question = (text) => new Promise(resolve => rl.question(text, resolve))
 
-const { version, isLatest } = await fetchLatestBaileysVersion()
+const FALLBACK_WA_VERSION = [2, 3000, 1057616471]
+
+function isNewerWaVersion(a, b) {
+  if (!Array.isArray(a) || a.length !== 3) return false
+  if (!Array.isArray(b) || b.length !== 3) return true
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] > b[i]
+  }
+  return false
+}
+
+async function resolveWaVersion() {
+  try {
+    if (typeof fetchLatestWaWebVersion === 'function') {
+      const waWeb = await fetchLatestWaWebVersion({ timeout: 10000 })
+      if (waWeb?.isLatest && Array.isArray(waWeb.version) && waWeb.version.length === 3) {
+        return { version: waWeb.version, isLatest: true, source: 'wa-web' }
+      }
+    }
+  } catch (e) {
+    console.warn(chalk.yellow(`⚠️ [WA VERSION] fetchLatestWaWebVersion gagal: ${e?.message || e}`))
+  }
+
+  let bundledVersion = null
+  try {
+    const baileysRes = await fetchLatestBaileysVersion({ timeout: 10000 })
+    if (baileysRes?.isLatest && Array.isArray(baileysRes.version) && baileysRes.version.length === 3) {
+      return { version: baileysRes.version, isLatest: true, source: 'baileys-repo' }
+    }
+    if (Array.isArray(baileysRes?.version) && baileysRes.version.length === 3) {
+      bundledVersion = baileysRes.version
+    }
+  } catch (e) {
+    console.warn(chalk.yellow(`⚠️ [WA VERSION] fetchLatestBaileysVersion gagal: ${e?.message || e}`))
+  }
+
+  const fallback = isNewerWaVersion(bundledVersion, FALLBACK_WA_VERSION)
+    ? bundledVersion
+    : FALLBACK_WA_VERSION
+  return { version: fallback, isLatest: false, source: 'fallback' }
+}
+
+const { version, isLatest, source: waVersionSource } = await resolveWaVersion()
+console.log(chalk.cyan(`🌐 [WA VERSION] Menggunakan WA Web v${version.join('.')} (source: ${waVersionSource}, latest: ${isLatest})`))
 const { state, saveCreds } = await useMultiFileAuthState('./sessions')
 
 // Buat memory store asli dari Baileys untuk menyimpan pesan masuk sementara (penting untuk getMessage)
@@ -613,12 +657,15 @@ let pairingCodeRequested = false
 let reconnectTimer = null
 let reconnectAttempts = 0
 let reconnecting = false
+let needsVersionRefresh = false
 
 function disconnectReasonName(statusCode) {
+  if (statusCode === 405) return 'clientOutdated'
   return DisconnectReason[statusCode] || 'unknown'
 }
 
-function scheduleReconnect() {
+function scheduleReconnect({ refreshVersion = false } = {}) {
+  if (refreshVersion) needsVersionRefresh = true
   if (reconnectTimer || reconnecting) return
 
   const delay = Math.min(30000, 3000 + reconnectAttempts * 2000)
@@ -629,6 +676,13 @@ function scheduleReconnect() {
     reconnecting = true
 
     try {
+      if (needsVersionRefresh) {
+        needsVersionRefresh = false
+        const prevVersion = Array.isArray(connectionOptions.version) ? connectionOptions.version.join('.') : 'unknown'
+        const refreshed = await resolveWaVersion()
+        connectionOptions.version = refreshed.version
+        console.log(chalk.cyan(`🔄 [WA VERSION] Versi WA Web diperbarui: ${prevVersion} -> ${refreshed.version.join('.')} (source: ${refreshed.source}, latest: ${refreshed.isLatest})`))
+      }
       console.log(chalk.redBright(`❌ Koneksi terputus, mencoba ulang dalam ${delay / 1000} detik...`))
       await global.reloadHandler(true)
     } catch (e) {
@@ -967,6 +1021,12 @@ async function connectionUpdate(update) {
 
     if (!conn.authState.creds.registered && pairingCodeRequested) {
       console.log(chalk.yellow('Pairing code sudah dibuat. Masukkan kode di WhatsApp dulu; bot tidak akan reconnect cepat agar kode tidak loop.'))
+      return
+    }
+
+    if (statusCode === 405) {
+      console.log(chalk.yellow('⚠️ [WA VERSION] Server menolak versi client (405). Memperbarui versi WA Web sebelum reconnect...'))
+      scheduleReconnect({ refreshVersion: true })
       return
     }
 
