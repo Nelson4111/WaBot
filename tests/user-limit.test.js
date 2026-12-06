@@ -165,12 +165,13 @@ test('keeps large user money values exact in numeric columns', async () => {
   const largeLimit = 2_147_483_648
   const largeMoney = 43982362985705680000n
   let storedUserRow
+  let storedUserRpgRow
   adapter._batchUpsert = async (table, rows) => {
-    if (table === 'users') {
-      storedUserRow = JSON.parse(JSON.stringify(rows, (_key, value) =>
-        typeof value === 'bigint' ? value.toString() : value
-      ))[0]
-    }
+    const cloned = JSON.parse(JSON.stringify(rows, (_key, value) =>
+      typeof value === 'bigint' ? value.toString() : value
+    ))[0]
+    if (table === 'users') storedUserRow = cloned
+    if (table === 'user_rpg') storedUserRpgRow = cloned
   }
 
   await adapter._performWrite({
@@ -187,23 +188,35 @@ test('keeps large user money values exact in numeric columns', async () => {
   assert.equal(storedUserRow.limit_val, String(largeLimit))
   assert.equal(storedUserRow.money, String(largeMoney))
   assert.equal(storedUserRow.bank, String(largeMoney))
-  assert.equal(storedUserRow.rpg.bank, String(largeMoney))
+  assert.equal(storedUserRpgRow.bank, String(largeMoney))
+  assert.equal(storedUserRpgRow.raw_rpg.balance, String(largeMoney))
 
-  adapter._fetchAll = async table => table === 'users' ? [storedUserRow] : []
+  adapter._fetchAll = async table => {
+    if (table === 'users') return [storedUserRow]
+    if (table === 'user_rpg') return [storedUserRpgRow]
+    return []
+  }
   adapter._saveLocalBackup = () => {}
   const data = await adapter.read()
   assert.equal(data.users[jid].limit, largeLimit)
   assert.equal(data.users[jid].money, largeMoney)
   assert.equal(data.users[jid].bank, largeMoney)
+  assert.equal(data.users[jid].rpg.bank, largeMoney)
 
   await adapter._performWrite(data, true)
   assert.equal(storedUserRow.limit_val, String(largeLimit))
   assert.equal(storedUserRow.money, String(largeMoney))
   assert.equal(storedUserRow.bank, String(largeMoney))
+  assert.equal(storedUserRpgRow.bank, String(largeMoney))
 
-  adapter._fetchAll = async table => table === 'users' ? [storedUserRow] : []
+  adapter._fetchAll = async table => {
+    if (table === 'users') return [storedUserRow]
+    if (table === 'user_rpg') return [storedUserRpgRow]
+    return []
+  }
   const reloadedData = await adapter.read()
   assert.equal(reloadedData.users[jid].limit, largeLimit)
   assert.equal(reloadedData.users[jid].money, largeMoney)
   assert.equal(reloadedData.users[jid].bank, largeMoney)
+  assert.equal(reloadedData.users[jid].rpg.bank, largeMoney)
 })
