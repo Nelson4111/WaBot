@@ -1,9 +1,11 @@
 import { addRpgMoney, subtractRpgMoney } from '../../lib/rpgMoney.js'
 import { sendRpgButtons, sendRpgConfirmButtons, sendRpgRegistrationPrompt } from '../../lib/rpgActionButtons.js'
 import { loadDB, saveDB, getUserRPG, sendRpgMsg, setRpgFeatureImage } from '../../lib/waifuHelper.js'
-import { hewanList, dapatkanHasil, getHasilDisplay, migrateHasilTernakInventory } from '../../lib/rpg-libternakData.js'
+import { hewanList, dapatkanHasil, getHasilDisplay, isHasilTernakKey, migrateHasilTernakInventory } from '../../lib/rpg-libternakData.js'
 import { scaleDifficultyIncome } from '../../lib/rpgDifficulty.js'
 import { RPG_CONFIRMATION_TTL } from '../../lib/rpgConfirmation.js'
+import { recordTaxActivity } from '../../lib/rpgTax.js'
+import { getStorageItemType, isStorageFull, sendStorageFullNotice } from '../../lib/rpg-storage.js'
 import {
   hargaBeli as sharedHargaBeli,
   masakanResep,
@@ -58,6 +60,14 @@ const hargaBeli = { ...sharedHargaBeli }
     const recipeKey = `olahan_${animalKey}`
     if (!hargaBeli[recipeKey]) hargaBeli[recipeKey] = { emoji: '🍲', harga: Math.max(10000, Math.floor(animal.hargaJual * 0.8)) }
   }
+  for (const item of Object.keys(user.masakan)) {
+    if (!item.startsWith('olahan_') || hargaBeli[item]) continue
+    const display = getHasilDisplay(item.slice('olahan_'.length))
+    hargaBeli[item] = {
+      emoji: '🍲',
+      harga: Math.max(10000, Math.floor(display.harga * 0.8))
+    }
+  }
   const hargaJual = {}
   for(let k in hargaBeli){ hargaJual[k] = Math.floor(hargaBeli[k].harga * 0.7) }
   const hargaJualHasilTernak = {}
@@ -67,6 +77,11 @@ const hargaBeli = { ...sharedHargaBeli }
       const key = getHasilDisplay(hasil).key
       hargaJualHasilTernak[key] = Math.max(hargaJualHasilTernak[key] || 0, animal.hargaJual)
     }
+  }
+  for (const [item, amount] of Object.entries(user.inventory)) {
+    if (Number(amount) <= 0 || !isHasilTernakKey(item)) continue
+    const display = getHasilDisplay(item)
+    hargaJualHasilTernak[display.key] = Math.max(hargaJualHasilTernak[display.key] || 0, display.harga)
   }
   if (hasilMigration.changed) saveDB(wdb)
 
@@ -259,8 +274,13 @@ const hargaBeli = { ...sharedHargaBeli }
       let dataKonfirmasi = user.paketKonfirmasi[m.sender]
       if(!dataKonfirmasi) return m.reply('❌ Tidak ada paket yang menunggu konfirmasi.')
       let dataPaket = paket[dataKonfirmasi.paket]
+      const blockedType = Object.keys(dataPaket.isi)
+        .map(getStorageItemType)
+        .find(type => (type === 'food' || type === 'drink') && isStorageFull(user, type))
+      if (blockedType) return sendStorageFullNotice(conn, m, user, blockedType, usedPrefix || '.')
       if((wdb.money[m.sender] || 0) < dataKonfirmasi.harga) return m.reply(`❌ Uang tidak cukup!`)
       wdb.money[m.sender] = subtractRpgMoney(wdb.money[m.sender], dataKonfirmasi.harga)
+      recordTaxActivity(wdb.data, m.sender, 'purchase', dataKonfirmasi.harga)
       let listDapat = []
       for(let item in dataPaket.isi){
         let jumlah = dataPaket.isi[item]
@@ -327,10 +347,15 @@ return m.reply(cap)
     if(!itemInput) return m.reply(`❌ Contoh: *${usedPrefix}restoran beli 1 10*`)
     let item =!isNaN(itemInput)? nomorKeItemBeli[parseInt(itemInput)] : itemInput.replace(/ /g, '_')
     if(!hargaBeli[item]) return m.reply('❌ Menu tidak ada.')
+    const storageType = getStorageItemType(item)
+    if ((storageType === 'food' || storageType === 'drink') && isStorageFull(user, storageType)) {
+      return sendStorageFullNotice(conn, m, user, storageType, usedPrefix || '.')
+    }
     let hargaSatuan = Math.floor(hargaBeli[item].harga * buyDiskon)
     let totalHarga = hargaSatuan * jumlah
     if((wdb.money[m.sender] || 0) < totalHarga) return m.reply(`❌ Uang tidak cukup! Butuh: Rp ${totalHarga.toLocaleString()}`)
     wdb.money[m.sender] = subtractRpgMoney(wdb.money[m.sender], totalHarga)
+    recordTaxActivity(wdb.data, m.sender, 'purchase', totalHarga)
     user.masakan[item] = (user.masakan[item] || 0) + jumlah
     saveDB(wdb)
 let cap = `╭─❏「 🛍️ TRANSAKSI SUKSES 」❏\n`

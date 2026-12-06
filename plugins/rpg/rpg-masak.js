@@ -1,9 +1,11 @@
 import { addRpgMoney, subtractRpgMoney } from '../../lib/rpgMoney.js'
 import { sendRpgRegistrationPrompt } from '../../lib/rpgActionButtons.js'
 import { loadDB, saveDB, getUserRPG, sendRpgMsg } from '../../lib/waifuHelper.js'
-import { hewanList, dapatkanHasil, migrateHasilTernakInventory } from '../../lib/rpg-libternakData.js'
+import { hewanList, dapatkanHasil, getHasilDisplay, isHasilTernakKey, migrateHasilTernakInventory } from '../../lib/rpg-libternakData.js'
 import { masakanResep, normalizeMasakanKey, formatMasakanNama, resepEmoji, deskripsiMakanan } from '../../lib/rpg-masakanData.js'
 import { ensureFishDetails, isTrashFish, removeFishRecords } from '../../lib/rpg-fishSizes.js'
+import { isStorageFull, sendStorageFullNotice, getStorageItemType } from '../../lib/rpg-storage.js'
+import { migrateRpgTrashToKarung } from '../../lib/rpg-karungData.js'
 
 let handler = async (m, { conn, text, usedPrefix, command }) => {
   const wdb = loadDB()
@@ -11,6 +13,8 @@ let handler = async (m, { conn, text, usedPrefix, command }) => {
   let user = data.rpg
   if (!user) return sendRpgRegistrationPrompt(conn, m, usedPrefix, '❌ Kamu belum memiliki data RPG. Mulailah dengan.adventure')
   if(!user.ikan) user.ikan = {}
+  const trashMigration = migrateRpgTrashToKarung(user)
+  if (trashMigration) await saveDB(wdb)
   ensureFishDetails(user)
   if(!user.inventory) user.inventory = {}
   if(!user.dapur) user.dapur = { slot: 1, antrian: [] }
@@ -35,6 +39,20 @@ let handler = async (m, { conn, text, usedPrefix, command }) => {
       }
     }
   }
+  for (const [resultKey, amount] of Object.entries(user.inventory)) {
+    if (Number(amount) <= 0 || !isHasilTernakKey(resultKey)) continue
+    const recipeKey = `olahan_${resultKey}`
+    if (resep[recipeKey]) continue
+    const display = getHasilDisplay(resultKey)
+    resep[recipeKey] = {
+      emoji: '🍲',
+      jual: Math.max(10000, Math.floor(display.harga * 0.8)),
+      bahan: { [resultKey]: 1 },
+      biaya: 0,
+      waktu: 180000,
+      exp: 25
+    }
+  }
 
   // MIGRASI TANDA
   if(!user.migrasi_dapur_v1){
@@ -52,11 +70,14 @@ let handler = async (m, { conn, text, usedPrefix, command }) => {
   }
   function getItemCount(nama){
     nama = nama.replace(/ /g, '_')
-    return user.inventory[nama] || user.ikan[nama] || 0
+    return user.karung?.[nama] || user.inventory[nama] || user.ikan[nama] || 0
   }
   function kurangiItem(nama, jumlah){
     nama = nama.replace(/ /g, '_')
-    if(user.ikan[nama]!== undefined) {
+    if(user.karung?.[nama] !== undefined) {
+      user.karung[nama] -= jumlah
+      if (user.karung[nama] <= 0) delete user.karung[nama]
+    } else if(user.ikan[nama]!== undefined) {
       if (isTrashFish(nama)) {
         user.ikan[nama] -= jumlah
         if (user.ikan[nama] <= 0) delete user.ikan[nama]
@@ -254,6 +275,11 @@ if(!resep[keyMasak]) return m.reply(
 )
 
 let r = resep[keyMasak]
+
+const storageType = getStorageItemType(keyMasak)
+if ((storageType === 'food' || storageType === 'drink') && isStorageFull(user, storageType)) {
+  return sendStorageFullNotice(conn, m, user, storageType, usedPrefix || '.')
+}
 
 if(user.dapur.antrian.length >= user.dapur.slot) return m.reply(
   `╭─❏「 👨‍🍳 MASAK 」❏\n` +

@@ -1,6 +1,8 @@
+import { rejectFrozenRpgAccounts } from '../../lib/rpgFreeze.js'
 import { randomInt as cryptoRandomInt } from 'node:crypto'
 import { loadDB, saveDB, sendRpgMsg } from '../../lib/waifuHelper.js'
 import { isPremiumUser } from './rpg-bank.js'
+import { BANK_TIERS } from '../../lib/rpg-bankData.js'
 import { scaleDifficultyCooldown, scaleDifficultyIncome } from '../../lib/rpgDifficulty.js'
 import { filterLeaderboardUsers, getLeaderboardUserIdentity } from '../../lib/leaderboardPrivacy.js'
 import { isRpgEventActive } from '../../lib/rpgEvents.js'
@@ -9,6 +11,7 @@ import { AUCTION_BIDDER_NAMES } from '../../lib/rpg-auctionData.js'
 import {
   addRpgMoney,
   compareRpgMoney,
+  divideRpgMoney,
   formatRpgMoney,
   formatRpgNumber,
   getRpgMoneySuffixGuide,
@@ -21,6 +24,7 @@ import {
 } from '../../lib/rpgMoney.js'
 import { getRpgWibDateKey, getRpgWibWeekKey } from '../../lib/rpgTime.js'
 import { getGroupTotemBuff } from '../../lib/rpg-totemData.js'
+import { resolveRpgMedia } from '../../lib/rpgMedia.js'
 
 const games = {
   slot: { name: 'Slot', emoji: '🎰', aliases: ['slot'], minBet: 10000 },
@@ -81,6 +85,9 @@ const signedMoney = value => {
 }
 const DAILY_LIMIT = 25
 const PREMIUM_DAILY_LIMIT = 50
+const CASINO_LIMIT_PRICE_RATE = 0.05
+const CASINO_LIMIT_MIN_PRICE = 50_000
+const CASINO_LIMIT_CONFIRMATION_TTL = 2 * 60 * 1000
 const CASINO_BLACKOUT_TARGET_COUNT = 5
 const CASINO_GUARD_CONFIRMATION_TTL = 5 * 60 * 1000
 const MAX_CASINO_SIMULATION_BET = 1_000_000_000_000
@@ -177,18 +184,34 @@ function refundCasinoRoom(room, wdb) {
 }
 
 function cleanupExpiredCasinoRooms(wdb, now = Date.now()) {
-  let removed = false
+  let changed = false
   wdb.casinoRooms = wdb.casinoRooms || {}
 
   for (const [chat, room] of Object.entries(wdb.casinoRooms)) {
     const lastActivityAt = Number(room.lastActivityAt || room.createdAt || 0)
-    if (now - lastActivityAt < ROOM_IDLE_TIMEOUT) continue
+    const frozenAt = Object.keys(room.contributions || {})
+      .map(jid => Number(wdb.users[jid]?.rpgFreeze?.startedAt))
+      .filter(startedAt => Number.isFinite(startedAt) && startedAt > 0)
+    if (frozenAt.length) {
+      if (!(Number(room.rpgFreezePausedAt) > 0)) {
+        room.rpgFreezePausedAt = Math.max(lastActivityAt, Math.min(...frozenAt))
+        changed = true
+      }
+      continue
+    }
+    if (Number(room.rpgFreezePausedAt) > 0) {
+      const pauseStartedAt = Math.max(lastActivityAt, Number(room.rpgFreezePausedAt))
+      room.lastActivityAt = lastActivityAt + Math.max(0, now - pauseStartedAt)
+      delete room.rpgFreezePausedAt
+      changed = true
+    }
+    if (now - Number(room.lastActivityAt || room.createdAt || 0) < ROOM_IDLE_TIMEOUT) continue
     refundCasinoRoom(room, wdb)
     delete wdb.casinoRooms[chat]
-    removed = true
+    changed = true
   }
 
-  return removed
+  return changed
 }
 
 const casinoRoomCleanupTimer = setInterval(() => {
@@ -201,12 +224,93 @@ function getDailyLimit(jid, wdb) {
   return isPremiumUser(jid, wdb) ? PREMIUM_DAILY_LIMIT : DAILY_LIMIT
 }
 
+export function getCasinoLimitPurchaseCap(premium) {
+  return premium ? PREMIUM_DAILY_LIMIT : DAILY_LIMIT
+}
+
+export function getCasinoCarryLimit(bankTier) {
+  const tier = BANK_TIERS[Number(bankTier)]
+  if (!tier) return null
+  return multiplyRpgMoney(Number(tier.biayaBulanan || 0), 4)
+}
+
+function resetDailyCasinoCarry(user, day = todayKey()) {
+  if (user.casinoCarryDate !== day) {
+    user.casinoCarryDate = day
+    user.casinoCarryWinnings = 0
+    user.casinoAttentionWarnings = 0
+  }
+  user.casinoCarryWinnings = normalizeRpgMoney(user.casinoCarryWinnings)
+}
+
+export function getCasinoAllowedCarry(user, bankTier, day = todayKey()) {
+  resetDailyCasinoCarry(user, day)
+  const limit = getCasinoCarryLimit(bankTier)
+  if (limit === null) return null
+  return addRpgMoney(limit, maxRpgMoney(0, normalizeRpgMoney(user.casinoCarryWinnings)))
+}
+
+export function decayCasinoAttentionWarnings(user, now = Date.now()) {
+  user.casinoAttentionWarnings = Math.min(5, Math.max(0, Number(user.casinoAttentionWarnings || 0)))
+  const restStarted = Number(user.casinoAttentionRestAt || now)
+  const elapsedIntervals = Math.floor(Math.max(0, now - restStarted) / (30 * 60 * 1000))
+  if (elapsedIntervals > 0) {
+    user.casinoAttentionWarnings = Math.max(0, user.casinoAttentionWarnings - elapsedIntervals)
+    user.casinoAttentionRestAt = restStarted + elapsedIntervals * 30 * 60 * 1000
+  }
+  return user.casinoAttentionWarnings
+}
+
+export function getCasinoBlackoutChance(wallet, bankTier, warningCount = 0) {
+  const carryLimit = getCasinoCarryLimit(bankTier)
+  if (carryLimit === null) return warningCount >= 5 ? 0.38 : 0.02
+  const ratio = compareRpgMoney(carryLimit, 0) > 0
+    ? Number(normalizeRpgMoney(divideRpgMoney(normalizeRpgMoney(wallet), carryLimit)))
+    : 1
+  const attentionChance = Math.min(0.08, Math.max(0, ratio) * 0.08)
+  return warningCount >= 5
+    ? Math.min(0.45, 0.35 + attentionChance)
+    : Math.min(0.12, 0.02 + attentionChance + Math.min(0.04, Math.max(0, warningCount - 1) * 0.01))
+}
+
+export function getCasinoGamesUsed(stats) {
+  const played = Math.max(0, Math.floor(Number(stats?.dailyGames) || 0))
+  const purchased = Math.max(0, Math.floor(Number(stats?.dailyLimitPurchased) || 0))
+  return Math.max(0, played - purchased)
+}
+
+export function getCasinoLimitUnitPrice(wallet, bank) {
+  const totalFunds = addRpgMoney(
+    maxRpgMoney(0, normalizeRpgMoney(wallet)),
+    maxRpgMoney(0, normalizeRpgMoney(bank))
+  )
+  return maxRpgMoney(
+    CASINO_LIMIT_MIN_PRICE,
+    multiplyRpgMoney(totalFunds, CASINO_LIMIT_PRICE_RATE, 'ceil')
+  )
+}
+
 function todayKey() {
   return getRpgWibDateKey()
 }
 
 function casinoWeekKey(now = Date.now()) {
   return getRpgWibWeekKey(now)
+}
+
+function getWeeklyGuardClaims(user, weekKey = casinoWeekKey()) {
+  const claims = user.casinoGuardClaims
+  const storedCount = claims?.week === weekKey ? Math.max(0, Number(claims.count) || 0) : 0
+  const legacyProtectionClaim = storedCount === 0 && user.casinoBlackoutProtectionWeek === weekKey ? 1 : 0
+  return storedCount || legacyProtectionClaim
+}
+
+function getWeeklyGuardClaimLimit(userId, wdb) {
+  return isPremiumUser(userId, wdb) ? 2 : 1
+}
+
+function addWeeklyGuardClaim(user, weekKey = casinoWeekKey()) {
+  user.casinoGuardClaims = { week: weekKey, count: getWeeklyGuardClaims(user, weekKey) + 1 }
 }
 
 function getBlackoutRecoveryAmount(blackout) {
@@ -262,10 +366,18 @@ function getCasinoStats(user) {
   if (user.casinoStats.dailyDate !== todayKey()) {
     user.casinoStats.dailyDate = todayKey()
     user.casinoStats.dailyGames = 0
+    user.casinoStats.dailyLimitPurchased = 0
     user.casinoStats.dailyResults = emptyCasinoOutcomes()
     user.casinoStats.dailyHistory = []
   }
   user.casinoStats.dailyGames = Number(user.casinoStats.dailyGames || 0)
+  user.casinoStats.dailyLimitPurchased = Math.max(
+    0,
+    Math.min(
+      Number.MAX_SAFE_INTEGER - PREMIUM_DAILY_LIMIT,
+      Math.floor(Number(user.casinoStats.dailyLimitPurchased) || 0)
+    )
+  )
   user.casinoStats.games = Number(user.casinoStats.games || 0)
   user.casinoStats.wins = Number(user.casinoStats.wins || 0)
   user.casinoStats.profit = normalizeRpgMoney(user.casinoStats.profit)
@@ -359,7 +471,7 @@ function casinoHistoryText(stats, dailyLimit, usedPrefix) {
     `│ CATATAN PERMAINAN HARI INI\n` +
     `╰─━━━━━━━━━━━━━━─\n\n` +
     `📊 *RINGKASAN HASIL*\n` +
-    `> ↳ Kesempatan terpakai: ${stats.dailyGames}/${dailyLimit}x\n` +
+    `> ↳ Kesempatan terpakai: ${getCasinoGamesUsed(stats)}/${dailyLimit}x\n` +
     `${formatCasinoOutcomeSummary(stats.dailyResults)}\n\n` +
     `─━━━━━━━━━━━━━━─\n` +
     `🎲 *RONDE TERAKHIR HARI INI*\n\n` +
@@ -497,8 +609,8 @@ function normalizeResult(result) {
   return result
 }
 
-function applyCasinoSpecialOutcome(result, allowBlackout = true) {
-  if (!result.payoutDenied && Math.random() < 0.02 && allowBlackout) {
+function applyCasinoSpecialOutcome(result, allowBlackout = true, blackoutChance = 0.02) {
+  if (!result.payoutDenied && !isRpgEventActive('fair_play') && Math.random() < blackoutChance && allowBlackout) {
     result.blackout = true
     result.multiplier = 0
     result.text += '\n> ↳ 🌑 Blackout! Kamu pingsan dan uang taruhan dicuri.'
@@ -599,6 +711,7 @@ function casinoCommands(prefix) {
     `> ↳ 📋 ${prefix}casino games`,
     `> ↳ 📖 ${prefix}casino guide`,
     `> ↳ 💰 ${prefix}casino money — daftar suffix nominal`,
+    `> ↳ 🎟️ ${prefix}casino limit guide/price/buy <jumlah> — panduan, harga, dan pembelian jatah tambahan`,
     `> ↳ 👤 ${prefix}casino profile`,
     `> ↳ 💰 ${prefix}cs profit <all/nama game/nomor>`,
     `> ↳ 🏆 ${prefix}casino top`,
@@ -643,7 +756,7 @@ function casinoResults(prefix) {
     `🌑 *BLACKOUT*\n` +
     `> ↳ Uang hilang hingga maksimal 2x taruhan, dibatasi saldo yang tersedia. Maksimal satu blackout per pengguna per hari; kerugian ini tidak mengurangi profit casino.\n` +
     `> ↳ ${prefix}cs guard menampilkan pelaku virtual dan mengirim Avelia Guard untuk memulihkan saldo.\n` +
-    `> ↳ Premium dapat mengklaim proteksi satu kali per minggu kalender; kesempatan direset setiap Senin.\n\n` +
+    `> ↳ Premium punya 2 klaim Avelia Guard per minggu kalender; kesempatan direset setiap Senin.\n\n` +
     `🧪 *SIMULASI*\n` +
     `> ↳ ${prefix}cs sl <game/random> [nominal] menampilkan hasil virtual tanpa mengubah uang, cooldown, batas harian, atau statistik. Nominal bisa memakai suffix seperti 1K, 2M, atau 1B.\n\n` +
     `─━━━━━━━━━━━━━━─`
@@ -656,16 +769,16 @@ function casinoGuide(prefix) {
 
     `📌 *CARA BERMAIN*\n` +
     `> ↳ Mainkan dengan ${prefix}casino <game> <taruhan>.\n` +
-    `> ↳ Nominal taruhan bisa memakai suffix seperti 1K, 2M, 1B, atau 1T; format tampilan saldo dan hasil juga ringkas.\n` +
+    `> ↳ Nominal taruhan bisa memakai suffix seperti 1K, 2M, 1B, atau 1T; versi Indonesia seperti 2jt dan 3milyar juga bisa dipakai.\n` +
     `> ↳ Lihat game dan minimum taruhan: ${prefix}casino games.\n` +
     `> ↳ Untuk game acak, gunakan ${prefix}casino random <taruhan>.\n` +
     `> ↳ Taruhan dapat berupa nominal atau *all* untuk memakai seluruh uang saku.\n` +
     `> ↳ Coba game tanpa memakai atau mendapatkan uang dengan ${prefix}casino simulation <game/random> [nominal] (alias: ${prefix}cs sl <game/random> [nominal]). Nominal bisa memakai suffix seperti 1K, 2M, atau 1B. Nominal acak selalu di atas 1B; nominal pilihan maksimal 1T.\n` +
     `> ↳ Hadiah dihitung dari taruhan dikali multiplier hasil.\n` +
-    `> ↳ Cooldown game mengikuti difficulty; batas harian 25x, premium 50x.\n\n` +
+    `> ↳ Cooldown game mengikuti difficulty; batas harian 25x, premium 50x. Jatah tambahan bisa dibeli lewat ${prefix}casino limit guide.\n\n` +
     `> ↳ Blackout memiliki peluang normal, tetapi maksimal hanya terjadi sekali per pengguna per hari.\n` +
     `> ↳ Kerugian blackout hanya mengurangi saldo, bukan profit casino. Pulihkan melalui ${prefix}cs guard.\n` +
-    `> ↳ Premium dapat mengambil proteksi blackout sekali dalam minggu kalender melalui ${prefix}cs guard protect; kuota kembali setiap Senin.\n\n` +
+    `> ↳ Avelia Guard memiliki kuota 1x/minggu untuk Regular dan 2x/minggu untuk Premium melalui ${prefix}cs guard protect; kuota kembali setiap Senin.\n\n` +
     `> ↳ Casino room tidak terpengaruh batas/progres permainan reguler.\n\n` +
 
     `👥 *MULTIPLAYER*\n` +
@@ -674,6 +787,44 @@ function casinoGuide(prefix) {
 
     `> ↳ Gunakan ${prefix}cs room status untuk melihat kondisi room terbaru.\n\n` +
 
+    `─━━━━━━━━━━━━━━─`
+}
+
+function casinoLimitGuide(prefix) {
+  return `╭─❏「 🎟️ PANDUAN LIMIT CASINO 」❏\n` +
+    `│ TAMBAH KESEMPATAN BERMAIN HARI INI\n` +
+    `╰─━━━━━━━━━━━━━━─\n\n` +
+    `> ↳ Lihat harga sesuai total uang saku + saldo bank kamu: *${prefix}casino limit price*.\n` +
+    `> ↳ Beli jatah tambahan: *${prefix}casino limit buy <jumlah>*.\n` +
+    `> ↳ Pembelian selalu meminta konfirmasi sebelum uang dipotong.\n` +
+    `> ↳ Harga satu limit = 5% total uang saku + bank, minimal ${money(CASINO_LIMIT_MIN_PRICE)}.\n` +
+    `> ↳ Contoh: total saldo ${money(1_000_000)} berarti 1 limit seharga ${money(50_000)}.\n` +
+    `> ↳ Harga dikunci saat konfirmasi diminta; pembayaran otomatis memakai uang saku dulu, lalu bank.\n` +
+    `> ↳ Limit tambahan hanya berlaku hari ini dan direset saat hari WIB berganti.\n` +
+    `> ↳ Panduan ini juga bisa dibuka manual kapan saja dengan *${prefix}casino limit guide*.\n\n` +
+    `─━━━━━━━━━━━━━━─`
+}
+
+function casinoLimitPriceList(prefix, wallet, bank) {
+  const unitPrice = getCasinoLimitUnitPrice(wallet, bank)
+  const totalFunds = addRpgMoney(
+    maxRpgMoney(0, normalizeRpgMoney(wallet)),
+    maxRpgMoney(0, normalizeRpgMoney(bank))
+  )
+  return `╭─❏「 💰 PRICELIST LIMIT CASINO 」❏\n` +
+    `│ HARGA PERSONAL BERDASARKAN SALDO SAAT INI\n` +
+    `╰─━━━━━━━━━━━━━━─\n\n` +
+    `💳 *SALDO ACUAN*\n` +
+    `> ↳ Uang saku: ${money(wallet)}\n` +
+    `> ↳ Saldo bank: ${money(bank)}\n` +
+    `> ↳ Total: ${money(totalFunds)}\n\n` +
+    `🎟️ *HARGA LIMIT*\n` +
+    `> ↳ 1 limit: ${money(unitPrice)}\n` +
+    `> ↳ 2 limit: ${money(multiplyRpgMoney(unitPrice, 2))}\n` +
+    `> ↳ 5 limit: ${money(multiplyRpgMoney(unitPrice, 5))}\n` +
+    `> ↳ 10 limit: ${money(multiplyRpgMoney(unitPrice, 10))}\n\n` +
+    `> ↳ Tarif dihitung dari 5% total saldo, minimal ${money(CASINO_LIMIT_MIN_PRICE)} per limit.\n` +
+    `> ↳ Beli: *${prefix}casino limit buy <jumlah>*\n\n` +
     `─━━━━━━━━━━━━━━─`
 }
 
@@ -709,7 +860,8 @@ function menu(prefix, wdb, conn, groupMetadata) {
   text += `> ↳ User biasa\n`
   text += `> ↳ ${DAILY_LIMIT} permainan per hari\n`
   text += `> ↳ User Premium\n`
-  text += `> ↳ ${PREMIUM_DAILY_LIMIT} permainan per hari\n\n`
+  text += `> ↳ ${PREMIUM_DAILY_LIMIT} permainan per hari\n`
+  text += `> ↳ Jatah tambahan bisa dibeli: ${prefix}casino limit guide\n\n`
 
   text += `📌 *PERINTAH*\n`
   text += `> ↳ ${prefix}casino command\n`
@@ -784,7 +936,7 @@ function profile(user, sender, dailyLimit, showProfit = false) {
 
   text += `📊 *RINGKASAN*\n`
   text += `> ↳ Total main : ${stats.games}x\n`
-  text += `> ↳ Hari ini : ${stats.dailyGames}/${dailyLimit}x\n`
+  text += `> ↳ Hari ini : ${getCasinoGamesUsed(stats)}/${dailyLimit}x\n`
   text += `> ↳ Menang : ${stats.wins}x\n`
 
   if (!showProfit) {
@@ -1419,6 +1571,7 @@ if (['start', 'up', 'next', 'set'].includes(action)) {
   if (isFirstRound && room.players.length < 2) {
     return m.reply(`Room membutuhkan minimal 2 pemain untuk memulai.`)
   }
+  if (await rejectFrozenRpgAccounts(m, room.players, wdb.users)) return
 
   const requestedStake = action === 'set' ? parseRpgMoneyAmount(args[2]) : null
   if (action === 'set' && (requestedStake === null || compareRpgMoney(requestedStake, 100) < 0)) {
@@ -1497,7 +1650,7 @@ return m.reply(
 )
 }
 
-let handler = async (m, { conn, args, usedPrefix, groupMetadata }) => {
+let handler = async (m, { conn, args, usedPrefix, groupMetadata, isOwner }) => {
   const wdb = loadDB()
   const user = wdb.users?.[m.sender]?.rpg
   const input = (args[0] || '').toLowerCase()
@@ -1546,14 +1699,24 @@ let handler = async (m, { conn, args, usedPrefix, groupMetadata }) => {
     return sendRpgRegistrationPrompt(conn, m, usedPrefix, '❌ Kamu belum memiliki data RPG.')
   }
 
+  if (input === 'jpluck') {
+    if (!isOwner) return m.reply('❌ Perintah ini tidak tersedia.')
+    const toggle = String(args[1] || '').toLowerCase()
+    if (!['on', 'off'].includes(toggle)) return m.reply('Gunakan format: jpluck on/off')
+    user.casinoJpLuck = toggle === 'on'
+    saveDB(wdb)
+    return m.reply(toggle === 'on' ? '✅ Jackpot berikutnya disiapkan.' : '✅ Jackpot terjadwal dinonaktifkan.')
+  }
+
   if (!wdb.money) wdb.money = {}
   if (user.casinoBlocked) {
     return m.reply(`╭─❏「 🚫 CASINO 」❏\n│ Akses casino kamu sedang diblokir oleh admin.\n╰─━━━━━━━━━━━━━━─`)
   }
   const casinoShutdown = isRpgEventActive('casino_shutdown')
-  const readOnlyCasinoInputs = ['', 'command', 'commands', 'guide', 'games', 'money', 'top', 'profile', 'profil', 'profit', 'cd', 'cooldown', 'hasil', 'history', 'record', 'guard']
+  const readOnlyCasinoInputs = ['', 'command', 'commands', 'guide', 'games', 'money', 'top', 'profile', 'profil', 'profit', 'cd', 'cooldown', 'star', 'stars', 'hasil', 'history', 'record', 'guard']
+  const limitReadOnlyAction = input === 'limit' && ['', 'guide', 'panduan', 'price', 'harga', 'pricelist'].includes(String(args[1] || '').toLowerCase())
   const roomReadOnlyActions = ['info', 'games', 'guide']
-  if (casinoShutdown && !readOnlyCasinoInputs.includes(input) &&
+  if (casinoShutdown && !readOnlyCasinoInputs.includes(input) && !limitReadOnlyAction &&
       !(input === 'room' && roomReadOnlyActions.includes(String(args[1] || '').toLowerCase()))) {
     return m.reply('🚫 *CASINO SHUTDOWN*\nSeluruh permainan Casino sedang ditutup. Saldo dan inventori tetap aman.')
   }
@@ -1651,6 +1814,170 @@ return m.reply(
 
   const stats = getCasinoStats(user)
   const dailyLimit = getDailyLimit(m.sender, wdb)
+
+  if (input === 'limit') {
+    const action = String(args[1] || 'guide').toLowerCase()
+    const wallet = maxRpgMoney(0, normalizeRpgMoney(wdb.money[m.sender]))
+    const bank = maxRpgMoney(0, normalizeRpgMoney(user.bank))
+    const purchaseCap = getCasinoLimitPurchaseCap(isPremiumUser(m.sender, wdb))
+    const remainingPurchases = Math.max(0, purchaseCap - stats.dailyLimitPurchased)
+
+    if (['guide', 'panduan'].includes(action)) {
+      return m.reply(casinoLimitGuide(usedPrefix))
+    }
+    if (['price', 'harga', 'pricelist'].includes(action)) {
+      return m.reply(casinoLimitPriceList(usedPrefix, wallet, bank))
+    }
+    if (['cancel', 'batal'].includes(action)) {
+      delete user.casinoLimitPurchasePending
+      await saveDB(wdb)
+      return m.reply('↩️ Pembelian limit casino dibatalkan. Saldo dan jatah bermain tidak berubah.')
+    }
+    if (['buy', 'beli'].includes(action)) {
+      const quantityInput = String(args[2] || '')
+      const quantity = /^\d+$/.test(quantityInput) ? Number(quantityInput) : 0
+      const gamesUsed = getCasinoGamesUsed(stats)
+      if (stats.dailyLimitPurchased >= purchaseCap) {
+        return m.reply(
+          `🎟️ Kamu sudah mencapai batas pembelian limit casino hari ini (${purchaseCap} limit tambahan). ` +
+          `Kesempatan pembelian akan kembali saat hari WIB berganti.`
+        )
+      }
+      if (!Number.isSafeInteger(quantity) || quantity < 1 ||
+          quantity > remainingPurchases || quantity > gamesUsed) {
+        return m.reply(
+          `❌ Jumlah limit tidak valid.\n` +
+          `${quantity > gamesUsed && Number.isSafeInteger(quantity) ? `Kamu baru memakai ${gamesUsed} kesempatan, jadi belum bisa memulihkan ${quantity} kesempatan.\n` : ''}` +
+          `Coba jumlah lebih kecil setelah memakai kesempatan casino.`
+        )
+      }
+
+      const unitPrice = getCasinoLimitUnitPrice(wallet, bank)
+      const totalPrice = multiplyRpgMoney(unitPrice, quantity)
+      if (compareRpgMoney(addRpgMoney(wallet, bank), totalPrice) < 0) {
+        return m.reply(
+          `╭─❏「 ❌ SALDO LIMIT CASINO 」❏\n` +
+          `│ SALDO TIDAK CUKUP\n` +
+          `╰─━━━━━━━━━━━━━━─\n\n` +
+          `> ↳ Harga ${quantity.toLocaleString('id-ID')} limit: ${money(totalPrice)}.\n` +
+          `> ↳ Total uang saku + bank: ${money(addRpgMoney(wallet, bank))}.\n` +
+          `> ↳ Lihat rincian: *${usedPrefix}casino limit price*.\n\n` +
+          `─━━━━━━━━━━━━━━─`
+        )
+      }
+
+      user.casinoLimitPurchasePending = {
+        date: todayKey(),
+        quantity,
+        unitPrice,
+        totalPrice,
+        createdAt: Date.now()
+      }
+      await saveDB(wdb)
+      return sendRpgConfirmButtons(conn, m, {
+        text: `╭─❏「 🎟️ KONFIRMASI LIMIT CASINO 」❏\n` +
+          `│ PERIKSA PEMBELIANMU\n` +
+          `╰─━━━━━━━━━━━━━━─\n\n` +
+          `> ↳ Limit tambahan: *${quantity.toLocaleString('id-ID')}*\n` +
+          `> ↳ Harga per limit: ${money(unitPrice)}\n` +
+          `> ↳ Total pembayaran: *${money(totalPrice)}*\n` +
+          `> ↳ Total saldo dihitung dari uang saku + bank.\n` +
+          `> ↳ Pembayaran memakai uang saku lebih dulu, lalu saldo bank.\n` +
+          `> ↳ Jatah berlaku sampai hari WIB berganti.\n` +
+          `> ↳ Konfirmasi berlaku selama 2 menit.\n\n` +
+          `─━━━━━━━━━━━━━━─`,
+        fallbackText:
+          `╭─❏「 🎟️ KONFIRMASI LIMIT CASINO 」❏\n` +
+          `│ PERIKSA PEMBELIANMU\n` +
+          `╰─━━━━━━━━━━━━━━─\n\n` +
+          `> ↳ Limit tambahan: *${quantity.toLocaleString('id-ID')}*\n` +
+          `> ↳ Harga per limit: ${money(unitPrice)}\n` +
+          `> ↳ Total pembayaran: *${money(totalPrice)}*\n` +
+          `> ↳ Jatah berlaku sampai hari WIB berganti.\n\n` +
+          `📌 *PILIHAN*\n` +
+          `> ↳ 🎟️✨ Ya, Beli Limit!\n` +
+          `> ↳ ↩️💸 Jangan Dulu\n\n` +
+          `Jika tombol tidak tampil, ketik *${usedPrefix}casino limit confirm* untuk membeli atau *${usedPrefix}casino limit cancel* untuk membatalkan.`,
+        title: '🎟️ KONFIRMASI PEMBELIAN LIMIT',
+        acceptText: '🎟️✨ Ya, Beli Limit!',
+        acceptCommand: `${usedPrefix}casino limit confirm`,
+        cancelText: '↩️💸 Jangan Dulu',
+        cancelCommand: `${usedPrefix}casino limit cancel`,
+        noThumbnail: true
+      })
+    }
+    if (['confirm', 'konfirmasi'].includes(action)) {
+      const pending = user.casinoLimitPurchasePending
+      if (!pending || pending.date !== todayKey() ||
+          Date.now() - Number(pending.createdAt || 0) > CASINO_LIMIT_CONFIRMATION_TTL) {
+        delete user.casinoLimitPurchasePending
+        await saveDB(wdb)
+        return m.reply(`⌛ Konfirmasi sudah tidak berlaku. Cek harga terbaru dengan *${usedPrefix}casino limit price*, lalu buat pembelian baru.`)
+      }
+      if (!Number.isSafeInteger(pending.quantity) || pending.quantity < 1 ||
+          pending.quantity > remainingPurchases ||
+          pending.quantity > getCasinoGamesUsed(stats)) {
+        delete user.casinoLimitPurchasePending
+        await saveDB(wdb)
+        if (stats.dailyLimitPurchased >= purchaseCap) {
+          return m.reply(
+            `🎟️ Kamu sudah mencapai batas pembelian limit casino hari ini (${purchaseCap} limit tambahan). ` +
+            `Kesempatan pembelian akan kembali saat hari WIB berganti.`
+          )
+        }
+        return m.reply(
+          `❌ Pembelian dibatalkan karena jatah casino yang sudah dipakai tidak cukup untuk dipulihkan. ` +
+          `Pemakaian saat ini ${getCasinoGamesUsed(stats)}/${dailyLimit}.`
+        )
+      }
+
+      const quotedUnitPrice = normalizeRpgMoney(pending.unitPrice)
+      const totalPrice = normalizeRpgMoney(pending.totalPrice)
+      if (compareRpgMoney(quotedUnitPrice, 0) <= 0 ||
+          compareRpgMoney(totalPrice, 0) <= 0 ||
+          compareRpgMoney(multiplyRpgMoney(quotedUnitPrice, pending.quantity), totalPrice) !== 0) {
+        delete user.casinoLimitPurchasePending
+        await saveDB(wdb)
+        return m.reply('❌ Rincian pembelian limit tidak valid. Buat ulang pembelian melalui menu limit casino.')
+      }
+      const currentWallet = maxRpgMoney(0, normalizeRpgMoney(wdb.money[m.sender]))
+      const currentBank = maxRpgMoney(0, normalizeRpgMoney(user.bank))
+      if (compareRpgMoney(addRpgMoney(currentWallet, currentBank), totalPrice) < 0) {
+        delete user.casinoLimitPurchasePending
+        await saveDB(wdb)
+        return m.reply(`❌ Saldo berubah dan tidak cukup untuk membayar ${money(totalPrice)}. Cek harga terbaru dengan *${usedPrefix}casino limit price*.`)
+      }
+
+      const walletPayment = minRpgMoney(currentWallet, totalPrice)
+      const bankPayment = subtractRpgMoney(totalPrice, walletPayment)
+      wdb.money[m.sender] = subtractRpgMoney(currentWallet, walletPayment)
+      user.bank = subtractRpgMoney(currentBank, bankPayment)
+      stats.dailyLimitPurchased += pending.quantity
+      delete user.casinoLimitPurchasePending
+      await saveDB(wdb)
+      const purchaseCapReached = stats.dailyLimitPurchased >= purchaseCap
+      return m.reply(
+        `╭─❏「 ✅ LIMIT CASINO DIBELI 」❏\n` +
+        `│ PEMBELIAN BERHASIL\n` +
+        `╰─━━━━━━━━━━━━━━─\n\n` +
+        `> ↳ Kesempatan dipulihkan: *${pending.quantity.toLocaleString('id-ID')}*\n` +
+        `> ↳ Total dibayar: ${money(totalPrice)}\n` +
+        `> ↳ Dari uang saku: ${money(walletPayment)}\n` +
+        `> ↳ Dari bank: ${money(bankPayment)}\n` +
+        `> ↳ Kesempatan casino: ${getCasinoGamesUsed(stats)}/${dailyLimit}x\n` +
+        `${purchaseCapReached ? `> ↳ Jatah pembelian limit hari ini sudah mencapai batas ${purchaseCap} limit tambahan.\n` : ''}` +
+        `> ↳ Sisa saldo gabungan: ${money(addRpgMoney(wdb.money[m.sender], user.bank))}\n\n` +
+        `─━━━━━━━━━━━━━━─`
+      )
+    }
+
+    return m.reply(
+      `🎟️ *MENU LIMIT CASINO*\n` +
+      `> ↳ Panduan: *${usedPrefix}casino limit guide*\n` +
+      `> ↳ Pricelist pribadi: *${usedPrefix}casino limit price*\n` +
+      `> ↳ Beli limit: *${usedPrefix}casino limit buy <jumlah>*`
+    )
+  }
   if (input === 'guard') {
     const action = String(args[1] || '').toLowerCase()
 
@@ -1704,6 +2031,16 @@ return m.reply(
         .find(entry => entry.id === pending.blackoutId)
       const amount = getBlackoutRecoveryAmount(blackout)
       const balance = normalizeRpgMoney(wdb.money[m.sender])
+      const weekKey = casinoWeekKey()
+      const claimLimit = getWeeklyGuardClaimLimit(m.sender, wdb)
+      if (getWeeklyGuardClaims(user, weekKey) >= claimLimit) {
+        delete user.casinoGuardPending
+        saveDB(wdb)
+        return m.reply(
+          `🛡️ Kuota klaim Avelia Guard minggu ini sudah habis (${claimLimit}x).\n` +
+          `> Kesempatan baru terbuka kembali setiap Senin, mengikuti minggu kalender.`
+        )
+      }
       if (!blackout || !blackout.targets?.includes(pending.target) || compareRpgMoney(amount, 0) <= 0) {
         delete user.casinoGuardPending
         saveDB(wdb)
@@ -1715,6 +2052,7 @@ return m.reply(
       blackout.guardRecovered = addRpgMoney(blackout.guardRecovered || 0, amount)
       blackout.guardTarget = pending.target
       blackout.guardResolvedAt = Date.now()
+      addWeeklyGuardClaim(user, weekKey)
       delete user.casinoGuardPending
       saveDB(wdb)
       const guardStories = [
@@ -1743,8 +2081,9 @@ return m.reply(
         return m.reply(`🛡️ Proteksi Blackout tersedia khusus Premium. Avelia Guard tetap bisa dipanggil melalui *${usedPrefix}cs guard list*.`)
       }
       const weekKey = casinoWeekKey()
-      if (user.casinoBlackoutProtectionWeek === weekKey) {
-        return m.reply(`🛡️ Proteksi minggu ini sudah digunakan. Kesempatan berikutnya terbuka lagi pada hari Senin.`)
+      const claimLimit = getWeeklyGuardClaimLimit(m.sender, wdb)
+      if (getWeeklyGuardClaims(user, weekKey) >= claimLimit) {
+        return m.reply(`🛡️ Kuota klaim Avelia Guard minggu ini sudah habis (${claimLimit}x). Kesempatan berikutnya terbuka lagi pada hari Senin.`)
       }
       const blackout = getLatestRecoverableBlackout(user, weekKey)
       const amount = getBlackoutRecoveryAmount(blackout)
@@ -1752,11 +2091,15 @@ return m.reply(
         return m.reply(`🛡️ Belum ada kerugian blackout yang bisa diproteksi minggu ini. Proteksi direset otomatis setiap Senin.`)
       }
       if (['yes', 'confirm', 'ambil'].includes(String(args[2] || '').toLowerCase())) {
+        if (getWeeklyGuardClaims(user, weekKey) >= claimLimit) {
+          return m.reply(`🛡️ Kuota klaim Avelia Guard minggu ini sudah habis (${claimLimit}x). Kesempatan berikutnya terbuka lagi pada hari Senin.`)
+        }
         const balance = normalizeRpgMoney(wdb.money[m.sender])
         const protectedBalance = addRpgMoney(balance, amount)
         wdb.money[m.sender] = protectedBalance
         blackout.insuredRecovered = addRpgMoney(blackout.insuredRecovered || 0, amount)
         user.casinoBlackoutProtectionWeek = weekKey
+        addWeeklyGuardClaim(user, weekKey)
         saveDB(wdb)
         return m.reply(
           `╭─❏「 🛡️ PROTEKSI BLACKOUT 」❏\n` +
@@ -1773,7 +2116,7 @@ return m.reply(
           `│ PROTEKSI PREMIUM MINGGU INI\n` +
           `╰─━━━━━━━━━━━━━━─\n\n` +
           `Kamu dapat mengambil kembali *${money(amount)}* dari kerugian blackout.\n\n` +
-          `> ↳ Bisa diklaim satu kali dalam minggu kalender.\n` +
+          `> ↳ Premium memiliki total kuota Avelia Guard 2 kali dalam minggu kalender.\n` +
           `> ↳ Kesempatan direset setiap Senin, bukan dihitung 7 hari.\n` +
           `> ↳ Klaim ini tidak mengubah profit casino.\n\n` +
           `─━━━━━━━━━━━━━━─`,
@@ -1798,7 +2141,8 @@ return m.reply(
         `│ TIDAK ADA KASUS BLACKOUT AKTIF\n` +
         `╰─━━━━━━━━━━━━━━─\n\n` +
         `Saat terjadi blackout, daftar pelaku akan muncul di sini.\n` +
-        `> ↳ Premium: x1 per minggu.\n` +
+        `> ↳ Regular: x1 per minggu.\n` +
+        `> ↳ Premium: x2 per minggu.\n` +
         `> ↳ Reset proteksi: setiap Senin.\n\n` +
         `─━━━━━━━━━━━━━━─`
       )
@@ -1811,7 +2155,7 @@ return m.reply(
       id: `${usedPrefix}cs guard target ${index + 1}`
     }))
     const protectionAvailable = isPremiumUser(m.sender, wdb) &&
-      user.casinoBlackoutProtectionWeek !== casinoWeekKey() &&
+      getWeeklyGuardClaims(user, casinoWeekKey()) < getWeeklyGuardClaimLimit(m.sender, wdb) &&
       blackout.weekKey === casinoWeekKey()
     const fallbackText = `╭─❏「 👮‍♀️ AVELIA GUARD 」❏\n` +
       `│ DAFTAR PELAKU \n` +
@@ -1833,7 +2177,7 @@ return m.reply(
       text: `Avelia Guard sedang melacak pelaku virtual. Pilih satu nama untuk memulai penyelidikan.\n\n` +
         `> ↳ Profit casino tidak terpengaruh oleh blackout.\n` +
         `> ↳ ${isPremiumUser(m.sender, wdb)
-          ? `Proteksi Premium: ${usedPrefix}cs guard protect (klaim 1x/minggu, reset Senin).`
+          ? `Proteksi Premium: ${usedPrefix}cs guard protect (total kuota 2x/minggu, reset Senin).`
           : 'Proteksi asuransi tersedia untuk pengguna Premium.'}`,
       buttonText: '👮‍♀️ PILIH PELAKU',
       sections: menuSections,
@@ -1867,10 +2211,20 @@ return m.reply(
   }
 
   if (input === 'guide') {
-    return conn.sendMessage(m.chat, {
-      image: { url: CASINO_IMAGE },
-      caption: casinoGuide(usedPrefix)
-    }, { quoted: m })
+    const guideImage = resolveRpgMedia(CASINO_IMAGE)
+    return sendRpgButtons(conn, {
+      chat: m.chat,
+      message: m,
+      quoted: m,
+      title: '🎰 PANDUAN CASINO',
+      subtitle: 'Pilih aksi casino',
+      text: casinoGuide(usedPrefix),
+      image: Buffer.isBuffer(guideImage) ? guideImage : { url: guideImage },
+      buttons: [
+        ['🎰 Menu Casino', `${usedPrefix}casino`],
+        ['📊 Riwayat', `${usedPrefix}cs history`]
+      ]
+    })
   }
 
   if (input === 'money') {
@@ -1878,7 +2232,7 @@ return m.reply(
       `╭─❏「 💰 DAFTAR SUFIKS UANG 」❏\n` +
       `│ 💰 NOMINAL RINGKAS CASINO\n` +
       `╰─━━━━━━━━━━━━━━─\n\n` +
-      `Gunakan suffix langsung setelah angka, contoh: *${usedPrefix}cs random 2M*.\n` +
+      `Gunakan suffix langsung setelah angka, contoh: *${usedPrefix}cs random 2M* atau *${usedPrefix}cs random 2jt*.\n` +
       `Nominal taruhan, saldo, profit, hadiah, dan hasil ditampilkan ringkas.\n\n` +
       `${getRpgMoneySuffixGuide()}\n\n` +
       `─━━━━━━━━━━━━━━─`
@@ -1946,6 +2300,33 @@ return m.reply(
     return m.reply(cooldownMenu(user, usedPrefix))
   }
 
+  if (input === 'star' || input === 'stars') {
+    resetDailyCasinoCarry(user)
+    decayCasinoAttentionWarnings(user)
+    const warnings = Math.min(5, Math.max(0, Number(user.casinoAttentionWarnings || 0)))
+    const carryLimit = getCasinoCarryLimit(user.bankTier)
+    const restAt = Number(user.casinoAttentionRestAt || 0)
+    const restRemaining = warnings > 0 && restAt
+      ? Math.max(0, restAt + (30 * 60 * 1000) - Date.now())
+      : 0
+    return m.reply(
+      `╭─❏「 ⭐ PENGAWASAN CASINO 」❏\n` +
+      `│ Status saat ini : ${'★'.repeat(warnings)}${'☆'.repeat(5 - warnings)} (${warnings}/5)\n` +
+      `╰─━━━━━━━━━━━━━━─\n\n` +
+      `📌 *APA ITU BINTANG?*\n` +
+      `> ★ bertambah saat kemenangan harian bersih melampaui batas aman tier bank.\n` +
+      `> Semakin tinggi bintang, semakin kuat perhatian pengunjung dan peluang blackout.\n` +
+      `> Setelah jeda 30 menit, 1 ★ akan berkurang.\n` +
+      `> Pada 5 ★, pemain menjadi target utama casino.\n\n` +
+      `📊 *STATUS HARI INI*\n` +
+      `> ↳ Akumulasi kemenangan: ${money(user.casinoCarryWinnings)}\n` +
+      `> ↳ Batas aman tier: ${money(carryLimit)}\n` +
+      `> ↳ Pengurangan berikutnya: ${warnings > 0 && restRemaining > 0 ? formatRemaining(restRemaining) : warnings > 0 ? 'Siap dihitung setelah aktivitas berikutnya' : 'Tidak ada'}\n\n` +
+      `⚠️ Star akan direset saat hari WIB berganti. Batas harian blackout tetap berlaku, kecuali status 5 ★ setelah pernah blackout.\n\n` +
+      `─━━━━━━━━━━━━━━━─`
+    )
+  }
+
   const retryMode = input === 'retry'
   const legacySlot = /^\d+$/.test(input) || parseRpgMoneyAmount(input) !== null
   const legacyAll = input === 'all'
@@ -1954,6 +2335,14 @@ return m.reply(
     ? normalizeRpgMoney(user.casinoReplay?.bet)
     : args[1]?.toLowerCase() === 'all' ? normalizeRpgMoney(wdb.money[m.sender] || 0) : parseRpgMoneyAmount(args[1])
   const eligibleGames = Object.keys(games).filter(key => compareRpgMoney(games[key].minBet, randomBet) <= 0)
+  const getReadyGames = candidates => {
+    const cooldowns = getCooldowns(user)
+    const now = Date.now()
+    return candidates.filter(key => {
+      const duration = Number(user.casinoCooldownDurations?.[key]) || getGameCooldownDuration(key, 2, user)
+      return now - (Number(cooldowns[key]) || 0) >= duration
+    })
+  }
   let game = legacySlot
     ? 'slot'
     : legacyAll
@@ -1966,12 +2355,7 @@ return m.reply(
     if (compareRpgMoney(randomBet, 1) < 0) {
       return m.reply('❌ Belum ada permainan sebelumnya yang bisa diulang.')
     }
-    const cooldowns = getCooldowns(user)
-    const now = Date.now()
-    const readyGames = eligibleGames.filter(key => {
-      const duration = Number(user.casinoCooldownDurations?.[key]) || getGameCooldownDuration(key, 2, user)
-      return now - (Number(cooldowns[key]) || 0) >= duration
-    })
+    const readyGames = getReadyGames(eligibleGames)
     if (!readyGames.length) {
       return m.reply(
         `╭─❏「 ⏳ MEJA CASINO 」❏\n` +
@@ -1985,26 +2369,54 @@ return m.reply(
     game = pick(readyGames)
   }
 
+  if (randomGame && !retryMode) {
+    const readyGames = getReadyGames(eligibleGames)
+    if (!readyGames.length) {
+      return m.reply('⌛ Belum ada permainan yang siap untuk taruhan tersebut. Coba lagi setelah cooldown selesai.')
+    }
+    game = pick(readyGames)
+  }
+
   if (!game) {
     const overview = menu(usedPrefix, wdb, conn, groupMetadata)
     return sendRpgMsg(conn, m, overview.text, CASINO_IMAGE, { mentions: overview.mentions })
   }
 
-  if (stats.dailyGames >= dailyLimit) {
-  return m.reply(
+  if (getCasinoGamesUsed(stats) >= dailyLimit) {
+  const text =
     `╭─❏「 🛑 BATAS CASINO 」❏\n` +
     `│ 🛑 *Batas permainan tercapai.*\n` +
     `╰─━━━━━━━━━━━━━━─\n\n` +
     `📊 *STATUS*\n` +
-    `> ↳ Kamu sudah bermain ${dailyLimit}x hari ini.\n` +
-    `> ↳ Akses casino diblokir sampai hari berganti.\n\n` +
-    `⚠️ Istirahat dulu dan main secukupnya.\n\n` +
+    `> ↳ Kesempatan bermain hari ini: ${getCasinoGamesUsed(stats)}/${dailyLimit}x.\n` +
+    `> ↳ Jatah casino akan direset saat hari WIB berganti.\n\n` +
+    `🎟️ Kamu bisa membeli jatah tambahan dengan harga sesuai total uang saku + saldo bank.\n` +
+    `> ↳ Buka panduan atau lihat pricelist pribadimu di bawah.\n\n` +
+    `⚠️ Main secukupnya dan pastikan harga sesuai sebelum konfirmasi.\n\n` +
     `─━━━━━━━━━━━━━━─`
-  )
+  return sendRpgButtons(conn, {
+    chat: m.chat,
+    message: m,
+    quoted: m,
+    text,
+    fallbackText:
+      `${text}\n\n` +
+      `📌 *PILIHAN*\n` +
+      `> ↳ 📖✨ Cara Beli Limit 🎟️\n` +
+      `> ↳ 💰🔎 Cek Harga Limit 🧾\n\n` +
+      `Jika tombol tidak tampil, ketik *${usedPrefix}casino limit guide* atau *${usedPrefix}casino limit price*.`,
+    buttons: [
+      ['📖✨ Cara Beli Limit 🎟️', `${usedPrefix}casino limit guide`],
+      ['💰🔎 Cek Harga Limit 🧾', `${usedPrefix}casino limit price`]
+    ],
+    noHeader: true,
+    footer: 'AVELIA • RPG CASINO',
+    reply: fallbackText => m.reply(fallbackText)
+  })
 }
 
 const betInput = retryMode ? String(randomBet) : legacySlot ? input : legacyAll ? 'all' : String(args[1] || '').toLowerCase()
-const bet = betInput === 'all' ? normalizeRpgMoney(wdb.money[m.sender]) : parseRpgMoneyAmount(betInput)
+let bet = betInput === 'all' ? normalizeRpgMoney(wdb.money[m.sender]) : parseRpgMoneyAmount(betInput)
 
 if (bet === null || compareRpgMoney(bet, games[game].minBet) < 0) {
   return m.reply(
@@ -2041,14 +2453,34 @@ if (elapsed < cooldownDuration) {
   )
 }
 
-  const result = applyCasinoSpecialOutcome(
-    normalizeResult(resultFor(game)),
-    stats.dailyResults.blackouts === 0
+const now = Date.now()
+const previousPlay = Number(user.casinoLastPlay || 0)
+const paceReset = previousPlay === 0 || now - previousPlay >= cooldownDuration
+user.casinoPaceWarnings = paceReset ? 0 : Math.min(5, Math.max(0, Number(user.casinoPaceWarnings || 0)) + 1)
+const paceWarning = user.casinoPaceWarnings
+user.casinoLastPlay = now
+
+  let result = normalizeResult(resultFor(game))
+  const hiddenJackpot = Boolean(user.casinoJpLuck)
+  if (hiddenJackpot) {
+    user.casinoJpLuck = false
+    result.multiplier = 5
+    result.payoutDenied = false
+    result.blackout = false
+  }
+  result = applyCasinoSpecialOutcome(
+    result,
+    (stats.dailyResults.blackouts === 0 || (
+      (user.casinoAttentionWarnings || 0) >= 5 &&
+      Array.isArray(user.casinoBlackouts) &&
+      user.casinoBlackouts.length > 0
+    )) && !hiddenJackpot,
+    getCasinoBlackoutChance(wdb.money[m.sender], user.bankTier, user.casinoAttentionWarnings || 0)
   )
   const safetyNet = isRpgEventActive('safety_net')
   if (safetyNet && result.multiplier > 0 && Math.random() < 0.5) {
     result.multiplier = 0
-    result.text += '\n🛡️ Safety Net mengurangi peluang kemenangan selama event.'
+    result.text += '\n> 🛡️ Safety Net mengurangi peluang kemenangan.'
   }
   const balanceBefore = normalizeRpgMoney(wdb.money[m.sender])
   let blackoutLoss = 0
@@ -2094,6 +2526,18 @@ if (elapsed < cooldownDuration) {
     user.cashbackHour.total = addRpgMoney(user.cashbackHour.total || 0, cashback)
   }
   net = addRpgMoney(net, cashback)
+  resetDailyCasinoCarry(user)
+  if (compareRpgMoney(net, 0) > 0) {
+    user.casinoCarryWinnings = addRpgMoney(user.casinoCarryWinnings, net)
+  }
+  const attentionLimit = getCasinoCarryLimit(user.bankTier)
+  decayCasinoAttentionWarnings(user, now)
+  if (compareRpgMoney(net, 0) > 0 &&
+      attentionLimit !== null &&
+      compareRpgMoney(user.casinoCarryWinnings, attentionLimit) > 0) {
+    user.casinoAttentionWarnings = Math.min(5, Number(user.casinoAttentionWarnings || 0) + 1)
+    if (!Number(user.casinoAttentionRestAt)) user.casinoAttentionRestAt = now
+  }
 
   wdb.money[m.sender] = subtractRpgMoney(addRpgMoney(balanceBefore, net), blackoutLoss)
   cooldowns[game] = Date.now()
@@ -2125,7 +2569,7 @@ if (elapsed < cooldownDuration) {
           ? '🏃 Berhasil kabur'
           : result.dealerMercy
             ? '🤝 Bandar berbaik hati'
-            : result.multiplier >= 10
+            : result.multiplier >= 5
               ? '🏆 Jackpot'
               : result.multiplier > 0
                 ? '🎉 Menang'
@@ -2159,6 +2603,14 @@ if (elapsed < cooldownDuration) {
   user.casinoReplay = { bet }
   saveDB(wdb)
 
+  const attentionWarnings = Math.min(5, Math.max(0, Number(user.casinoAttentionWarnings || 0)))
+  if (attentionWarnings > 0) {
+    result.text += `\n> ↳ Perhatian casino : ${'★'.repeat(attentionWarnings)}${'☆'.repeat(5 - attentionWarnings)}`
+    if (attentionWarnings >= 5) {
+      result.text += '\n> ↳ Kamu menjadi target utama seluruh pengunjung casino.'
+    }
+  }
+
   const status = result.blackout
     ? `🌑 *BLACKOUT*`
     : result.escaped
@@ -2167,7 +2619,7 @@ if (elapsed < cooldownDuration) {
         ? `🤝 *BANDAR BERBAIK HATI*`
         : result.payoutDenied
           ? `🎟️ *HADIAH TIDAK CAIR*`
-    : result.multiplier >= 10
+    : result.multiplier >= 5
       ? `🏆 *JACKPOT*`
       : result.multiplier > 0
         ? `🎉 *MENANG*`
@@ -2204,7 +2656,7 @@ if (result.blackout) {
       `💬 *Dialog*\n` +
       `> ↳ "${dialog}"\n\n` +
       `👮‍♀️ Kerugian blackout tidak masuk ke profit casino. Avelia Guard dapat membantu mengambilnya kembali.\n` +
-      `> ↳ Hari ini : ${stats.dailyGames}/${dailyLimit}x.`,
+      `> ↳ Hari ini : ${getCasinoGamesUsed(stats)}/${dailyLimit}x.`,
     buttons: blackoutButtons,
     noThumbnail: true,
     reply: fallbackText => m.reply(fallbackText)
@@ -2230,7 +2682,7 @@ return sendRpgQuickButton(conn, m, {
   `─━━━━━━━━━━━━━━─\n\n` +
   `⚠️ *PENGINGAT*\n` +
   `> ↳ Main secukupnya.\n` +
-  `> ↳ Hari ini : ${stats.dailyGames}/${dailyLimit}x.`,
+  `> ↳ Hari ini : ${getCasinoGamesUsed(stats)}/${dailyLimit}x.`,
   title: '🎲 SATU RONDE LAGI?',
   buttonText: '🎲 Main Lagi',
   command: `${usedPrefix}casino retry`,
@@ -2261,6 +2713,7 @@ handler.help = [
   'casino profit',
   'casino cd',
   'casino cooldown',
+  'cs star',
   'casino room create <taruhan>',
   'casino room join/leave/kick/player/start/next/up/delete/info/games',
   'casino room set <nominal>',

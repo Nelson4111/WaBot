@@ -46,7 +46,7 @@ const introText = `
 │• 𝐆𝐚𝐦𝐞 𝐟𝐚𝐯𝐨𝐫𝐢𝐭 : -
 │
 │📩 𝐊𝐢𝐫𝐢𝐦 𝐢𝐧𝐭𝐫𝐨 𝐤𝐞
-│ ↳ https://wa.me/6282228638623
+│ ↳ https://wa.me/${global.nomorcoown}
 ├─━━━━━━━━━━━━━━─
 │💬 𝐒𝐚𝐥𝐚𝐦 𝐤𝐞𝐧𝐚𝐥 𝐬𝐞𝐦𝐮𝐚𝐧𝐲𝐚!
 │
@@ -1005,5 +1005,10 @@ handler.before = async function (m, { match }) {
   await m.reply(plainTwilyText)
   return true
 }
+
+handler.desc = 'Menampilkan informasi dan statistik sistem mengenai twily.'
+handler.tutorial = [
+  '.twily'
+]
 
 export default handler

@@ -2,9 +2,12 @@ import { addRpgMoney, subtractRpgMoney } from '../../lib/rpgMoney.js'
 import { sendRpgButtons, sendRpgRegistrationPrompt } from '../../lib/rpgActionButtons.js'
 import { loadDB, saveDB, getUserRPG, sendRpgMsg } from '../../lib/waifuHelper.js'
 import { hewanList, dapatkanHasil, listHybrid, getHewan, getHewanKey, normalizeHasilKey, migrateHasilTernakInventory, getHasilDisplay, isHasilTernakKey } from '../../lib/rpg-libternakData.js'
-import { scaleDifficultyXP } from '../../lib/rpgDifficulty.js'
+import { scaleDifficultyCooldown, scaleDifficultyXP } from '../../lib/rpgDifficulty.js'
 import { getGroupTotemBuff } from '../../lib/rpg-totemData.js'
 import { isRpgEventActive } from '../../lib/rpgEvents.js'
+import { processLivestockNeglect, processShelterCrime, recordLivestockCare } from '../../lib/rpgShelter.js'
+import { recordTaxActivity } from '../../lib/rpgTax.js'
+import { isStorageFull, sendStorageFullNotice } from '../../lib/rpg-storage.js'
 
 let handler = async (m, { conn, args, command, usedPrefix }) => {
   const ternakImageUrl = 'https://c.termai.cc/i100/jTBPgZh.webp'
@@ -15,6 +18,27 @@ let handler = async (m, { conn, args, command, usedPrefix }) => {
   if (!user) return sendRpgRegistrationPrompt(conn, m, usedPrefix, '❌ Kamu belum memiliki data RPG.')
   if(!user.ternak) user.ternak = {}
   if(!user.inventory) user.inventory = {}
+  if (!wdb.crime) wdb.crime = {}
+
+  const livestockNeglect = processLivestockNeglect(user)
+  const shelterCrime = processShelterCrime(user, wdb.crime, m.sender)
+  if (livestockNeglect.changed || shelterCrime.changed) await saveDB(wdb)
+  if (livestockNeglect.escapedLivestock.length) {
+    const groups = livestockNeglect.escapedLivestock.map(entry => {
+      const animal = getHewan(entry.type)
+      return `> ↳ ${animal?.nama || entry.type} ${animal?.emoji || '🐾'} ×${entry.count}`
+    })
+    safeReply(
+      `╭─❏「 🐄 KABAR TERNAK 」❏\n` +
+      `│ 📋 INFORMASI KANDANG\n` +
+      `╰─━━━━━━━━━━━━━━─\n\n` +
+      `❏「 🚨 TERNAK KABUR 」❏\n` +
+      `${groups.join('\n')}\n` +
+      `> Ternak kabur karena kandang tidak diurus hingga melewati batas aman.\n\n` +
+      `> Hewan dibawa ke shelter dan tidak menghasilkan produk. Gunakan *${usedPrefix}shelter retrieve ternak <no>* untuk menjemputnya.\n` +
+      `─━━━━━━━━━━━━━━─`
+    )
+  }
 
   const hasilMigration = migrateHasilTernakInventory(user.inventory)
   user.inventory = hasilMigration.inventory
@@ -72,7 +96,7 @@ let handler = async (m, { conn, args, command, usedPrefix }) => {
   let hewan1 = null
   let jml = 1
   const hasMarketCategory = kategoriList[rawAnimalArgs[0]?.toLowerCase()]
-  const quantity = rawAnimalArgs.length > (hasMarketCategory ? 2 : 1) && /^\d+$/.test(rawAnimalArgs.at(-1)) ? Number(rawAnimalArgs.pop()) : 1
+  const quantity = rawAnimalArgs.length > (hasMarketCategory ? 2 : 1) && /^\d+$/.test(rawAnimalArgs.at(-1)) ? Number(rawAnimalArgs.at(-1)) : 1
   jml = quantity > 0 ? quantity : 1
 
   if (sub === 'command' || sub === 'commands' || sub === 'cmd') {
@@ -246,7 +270,9 @@ let handler = async (m, { conn, args, command, usedPrefix }) => {
     wdb.money[m.sender] = subtractRpgMoney(wdb.money[m.sender], total)
     let key = getHewanKey(hewan1) || hewan1
     user.ternak[key] = (user.ternak[key] || 0) + jml
-    saveDB(wdb)
+    recordLivestockCare(user, key)
+    recordTaxActivity(wdb.data, m.sender, 'purchase', total)
+    await saveDB(wdb)
 
     return safeReply(
       `╭─❏「 🛒 PEMBELIAN BERHASIL 」❏\n` +
@@ -263,16 +289,30 @@ let handler = async (m, { conn, args, command, usedPrefix }) => {
     if(!user.ternak[hewan1]) return safeReply('❌ Kamu tidak punya hewan itu') // cek dulu
     let h = getHewan(hewan1)
     if(!h) return safeReply('❌ Data hewan tidak ditemukan')
+    if (!user.lastLivestockHarvest || typeof user.lastLivestockHarvest !== 'object' || Array.isArray(user.lastLivestockHarvest)) {
+      user.lastLivestockHarvest = {}
+    }
+    const cooldown = Math.floor(
+      scaleDifficultyCooldown(user, 2 * 60 * 1000) *
+      getGroupTotemBuff(wdb.data, m.chat, 'livestock', 'cooldown')
+    )
+    const remaining = cooldown - (Date.now() - (Number(user.lastLivestockHarvest[hewan1]) || 0))
+    if (remaining > 0) {
+      return safeReply(`⏳ Hasil ${h.nama} berikutnya siap dalam ${Math.ceil(remaining / 1000)} detik. Coba lagi dengan *.farming* untuk mengambil hasil yang sudah siap.`)
+    }
     let hasil = dapatkanHasil(h).ambil
     const hasilDisplay = getHasilDisplay(hasil)
     const productivity = isRpgEventActive('livestock_disease') ? 0.7 : 1
     const yieldBuff = getGroupTotemBuff(wdb.data, m.chat, 'livestock', 'yield')
     const xpBuff = getGroupTotemBuff(wdb.data, m.chat, 'livestock', 'xp')
     const production = Math.max(1, Math.floor(user.ternak[hewan1] * productivity * yieldBuff))
+    if (isStorageFull(user, 'gudang')) return sendStorageFullNotice(conn, m, user, 'gudang', usedPrefix || '.')
     user.inventory[hasil] = (user.inventory[hasil] || 0) + production
+    user.lastLivestockHarvest[hewan1] = Date.now()
+    recordLivestockCare(user, hewan1)
     let exp = Math.floor(scaleDifficultyXP(user, h.exp * production) * xpBuff)
     user.exp += exp
-    saveDB(wdb)
+    await saveDB(wdb)
 
     return safeReply(
       `╭─❏「 🌾 HASIL TERNAK 」❏\n` +
@@ -280,6 +320,7 @@ let handler = async (m, { conn, args, command, usedPrefix }) => {
       `╰─━━━━━━━━━━━━━━─\n\n` +
       `> ↳ 🎁 Produk : ${hasilDisplay.emoji} ${hasilDisplay.nama} x${production}\n` +
       `> ↳ ✨ Exp : +${exp}\n` +
+      `> ↳ ⏳ Hasil berikutnya: ${Math.ceil(cooldown / 1000)} detik lagi\n` +
       `> ↳ 💚 Status : Hewan tetap hidup\n\n` +
       `─━━━━━━━━━━━━━━─`
     )
@@ -299,6 +340,7 @@ let handler = async (m, { conn, args, command, usedPrefix }) => {
     let sembelih = Math.min(jml, punya)
     let hasil = dapatkanHasil(h).sembelih
     const hasilDisplay = getHasilDisplay(hasil)
+    if (isStorageFull(user, 'gudang')) return sendStorageFullNotice(conn, m, user, 'gudang', usedPrefix || '.')
     user.inventory[hasil] = (user.inventory[hasil] || 0) + sembelih
     user.ternak[hewan1] -= sembelih
     if(user.ternak[hewan1] <= 0) delete user.ternak[hewan1]
@@ -324,16 +366,19 @@ let handler = async (m, { conn, args, command, usedPrefix }) => {
     }
     let item = normalizeHasilKey(hewan1)
     if(!user.inventory[item]) return safeReply('❌ Item tidak ada di inventory')
-    let hargaItem = 1000
-    let total = hargaItem * jml
-    user.inventory[item] -= jml
+    const stock = Number(user.inventory[item]) || 0
+    const sold = Math.min(jml, stock)
+    const display = getHasilDisplay(item)
+    let hargaItem = display.harga || 1000
+    let total = hargaItem * sold
+    user.inventory[item] -= sold
     if(user.inventory[item] <= 0) delete user.inventory[item]
     wdb.money[m.sender] = addRpgMoney(wdb.money[m.sender], total)
     saveDB(wdb)
 
     return safeReply(
       `╭─❏「 💰 PENJUALAN 」❏\n` +
-      `│ 📦 *${item}* x${jml}\n` +
+      `│ ${display.emoji} *${display.nama}* x${sold}\n` +
       `╰─━━━━━━━━━━━━━━─\n\n` +
       `> ↳ 💵 Hasil : +Rp ${total.toLocaleString()}\n\n` +
       `─━━━━━━━━━━━━━━─`

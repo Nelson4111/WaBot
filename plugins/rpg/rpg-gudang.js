@@ -1,9 +1,12 @@
 import { sendRpgRegistrationPrompt } from '../../lib/rpgActionButtons.js'
 import { loadDB, sendRpgMsg, saveDB } from '../../lib/waifuHelper.js'
 import { migrateRpgCurrencies } from '../../lib/rpg-currency.js'
+import { formatRpgNumber } from '../../lib/rpgMoney.js'
 import { getHasilDisplay, isHasilTernakKey, migrateHasilTernakInventory } from '../../lib/rpg-libternakData.js'
 import { fishRenameMap, ikanEmoji, normalizeFishKey, migrateLegacyFishInventory } from '../../lib/rpg-fishCatalog.js'
 import { INTERSTELLAR_ITEM_BY_ID } from '../../lib/rpg-exploreData.js'
+import { getStorageCapacity } from '../../lib/rpg-storage.js'
+import { migrateRpgTrashToKarung } from '../../lib/rpg-karungData.js'
 
 const materialAlias = { kayu: 'wood', batu: 'stone', emas: 'gold', berlian: 'diamond' }
 function normalizeMaterialKey(key) {
@@ -79,6 +82,7 @@ let handler = async (m, { conn, usedPrefix, args }) => {
   let user = wdb.users[m.sender]?.rpg
   if (!user) return sendRpgRegistrationPrompt(conn, m, usedPrefix, '❌ Kamu belum punya data RPG')
   if (migrateRpgCurrencies(user)) saveDB(wdb)
+  if (migrateRpgTrashToKarung(user)) saveDB(wdb)
 
   user.inventory = normalizeUserMaterial(user.inventory || {})
   user.ikan = user.ikan || {}
@@ -167,7 +171,8 @@ let handler = async (m, { conn, usedPrefix, args }) => {
     }
   }
 
-  if (totalJenis === 0) return m.reply(`╭─❏「 📦 GUDANG KOSONG 」❏\n│ Tanam, mancing, tambang, adventure, atau masak dulu\n╰─━━━━━━━━━━━━━━─`)
+  const totalCapacity = getStorageCapacity(user) * 8
+  if (totalJenis === 0) return m.reply(`╭─❏「 📦 GUDANG KOSONG 」❏\n│ Total: 0/${formatRpgNumber(totalCapacity)} item\n│ Tanam, mancing, tambang, adventure, atau masak dulu\n╰─━━━━━━━━━━━━━━─`)
 
   for (let kat in grouped) {
     grouped[kat].list.sort((a, b) => b.jml - a.jml)
@@ -200,7 +205,8 @@ let handler = async (m, { conn, usedPrefix, args }) => {
 
     let cap = `╭─❏「 📦 GUDANG KAMU 」❏\n`
 cap += `│ 👤 Owner: ${conn.getName(m.sender)}\n`
-cap += `│ 📦 Total: ${totalItem.toLocaleString()} Item\n`
+cap += `│ 📦 Total: ${formatRpgNumber(totalItem)} Item\n`
+cap += `│ 🏠 Kapasitas gabungan: ${formatRpgNumber(totalItem)}/${formatRpgNumber(totalCapacity)}\n`
 cap += `│ 🧬 Jenis: ${totalJenis}\n`
 cap += `╰─━━━━━━━━━━━━━━─\n\n`
 
@@ -210,7 +216,7 @@ for (let t of selectedCategories) {
     cap += `╰─━━━━━━━━━━━━━━─\n`
 
     grouped[t].list.forEach((v, i) => {
-      cap += `> *${i + 1}. ${formatNama(v.nama)} ${v.emoji}* x${v.jml.toLocaleString()}\n`
+      cap += `> *${i + 1}. ${formatNama(v.nama)} ${v.emoji}* x${formatRpgNumber(v.jml)}\n`
     })
 
     cap += `\n─━━━━━━━━━━━━━━─\n`

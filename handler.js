@@ -21,8 +21,25 @@ import { grantFreeDailyLimit, setUserLimit, syncUserLimit } from './lib/userLimi
 import { isPremiumAccount } from './lib/rpgPremium.js'
 import { BANK_TIERS } from './lib/rpg-bankData.js'
 import { isPlayerDead } from './lib/rpgDifficulty.js'
-import { formatMaintenanceMessage, isMaintenanceBlockingCommand, shouldSkipRpgPlugin } from './lib/maintenance.js'
+import {
+    formatMaintenanceMessage,
+    isMaintenanceBlockingCommand,
+    isRpgCommand,
+    isRpgPlugin,
+    shouldSkipRpgPlugin
+} from './lib/maintenance.js'
+import {
+    findFrozenRpgAccount,
+    formatRpgFreezeDuration,
+    getRpgFreezeRecord
+} from './lib/rpgFreeze.js'
+import {
+    findDisabledRpgAccount,
+    isRpgAccountDisabled
+} from './lib/rpgAccount.js'
+import { isSuspendedOwnerNumber } from './lib/ownerAccess.js'
 import { normalizeRpgMoney } from './lib/rpgMoney.js'
+import { isValidCipherMessage } from './lib/werewolfData.js'
 
 /**
  * @type {import('@whiskeysockets/baileys')}
@@ -328,8 +345,8 @@ async function processMessage(m, chatUpdate) {
         }
 
         const werewolfRoom = this.werewolf?.[m.chat]
-        const deadWerewolfPlayer = werewolfRoom?.status && werewolfRoom.player?.find(player => player.id === m.sender && player.isdead)
-        const hunterShootCommand = /^[.\/#!](?:(?:ww|werewolf|gr|gameroles)\s+(?:(?:ww|werewolf|mafia|killer|assassin|assasin|assasins|impostor|imposter|alien|custom)\s+)?|(?:mafia|killer|assassin|assasin|assasins|impostor|imposter|alien|custom)\s+)shoot\b/i.test(m.text || '')
+        const deadWerewolfPlayer = werewolfRoom?.status && werewolfRoom.player?.find(player => player.id === m.sender && player.isdead && player.role !== 'ghost')
+        const hunterShootCommand = /^[.\/#!](?:(?:ww|werewolf|gr|gameroles)\s+(?:(?:ww|werewolf|mafia|killer|assassin|assasin|assasins|impostor|imposter|alien|parasite|vigilante|mayhem|custom)\s+)?|(?:mafia|killer|assassin|assasin|assasins|impostor|imposter|alien|parasite|vigilante|mayhem|custom)\s+)shoot\b/i.test(m.text || '')
         const allowedHunterResponse = deadWerewolfPlayer?.pendingHunter && hunterShootCommand
         if (m.isGroup && deadWerewolfPlayer && !allowedHunterResponse) {
             try {
@@ -338,6 +355,23 @@ async function processMessage(m, chatUpdate) {
                 console.error('[WEREWOLF DEAD MESSAGE DELETE FAILED]', error?.message)
             }
             return
+        }
+
+        const cipherPlayer = werewolfRoom?.status && !m.fromMe
+            ? werewolfRoom.player?.find(player => player.id === m.sender && player.role === 'cipher' && !player.isdead)
+            : null
+        if (m.isGroup && cipherPlayer) {
+            const cipherText = String(m.text || m.caption || m.msg?.caption || '').trim()
+            const gameCommandBase = String(werewolfRoom.commandBase || '.ww').trim()
+            const isCommand = (gameCommandBase && cipherText.startsWith(gameCommandBase)) || /^[./#!]/.test(cipherText)
+            if (!isCommand && !isValidCipherMessage(cipherText)) {
+                try {
+                    await this.sendMessage(m.chat, { delete: m.key })
+                } catch (error) {
+                    console.error('[CIPHER MESSAGE DELETE FAILED]', error?.message)
+                }
+                return
+            }
         }
         
         // JANGAN cache pesan yang belum terdekripsi (m.mtype kosong)
@@ -348,7 +382,7 @@ async function processMessage(m, chatUpdate) {
         }
 
         if (m.isGroup && m.sender && isSecurityUnverified(m.chat, m.sender, this)) {
-            const hasIntroLink = String(m.text || '').toLowerCase().includes('https://wa.me/6282228638623')
+            const hasIntroLink = String(m.text || '').toLowerCase().includes(`https://wa.me/${global.nomorcoown}`)
             const memberJid = securityJid(m.sender, this)
             const adminJids = await getSecurityAdminJids(m.chat, this)
             const adminMentions = adminJids.length
@@ -585,15 +619,31 @@ async function processMessage(m, chatUpdate) {
         const senderDigits = senderClean.split('@')[0].split(':')[0].replace(/[^0-9]/g, '')
         const rawSenderDigits = String(m.sender || '').split('@')[0].split(':')[0].replace(/[^0-9]/g, '')
 
-        const isROwner = m.fromMe || ownerRawNumbers.some(num => num && (senderDigits === num || rawSenderDigits === num))
-        const isCoOwner = global.db.data.users[senderClean]?.isCoOwner || global.db.data.users[m.sender]?.isCoOwner || false
-        const isOwner = isROwner || m.fromMe || isCoOwner
+        const isSuspendedOwner = isSuspendedOwnerNumber(m.sender)
+        const isROwner = !isSuspendedOwner && (m.fromMe || ownerRawNumbers.some(num => num && (senderDigits === num || rawSenderDigits === num)))
+        const isCoOwner = !isSuspendedOwner && (global.db.data.users[senderClean]?.isCoOwner || global.db.data.users[m.sender]?.isCoOwner || false)
+        const isOwner = !isSuspendedOwner && (isROwner || m.fromMe || isCoOwner)
         const isMods = isOwner || global.mods.map(v => String(v).replace(/[^0-9]/g, '')).some(num => num && (senderDigits === num || rawSenderDigits === num))
         const isPrems = isROwner ||
             isPremiumAccount(global.db.data.users[senderClean]) ||
             isPremiumAccount(global.db.data.users[m.sender])
         const maintenanceActive = Boolean(global.opts?.maintenance)
         const rpgMaintenanceActive = Boolean(global.opts?.rpgMaintenance)
+        const senderAccount = global.db.data.users[senderClean] || global.db.data.users[m.sender]
+        const senderRpgFreeze = getRpgFreezeRecord(senderAccount)
+        const senderRpgDisabled = isRpgAccountDisabled(senderAccount)
+        const mentionedTargets = [...(m.mentionedJid || []), m.quoted?.sender]
+            .filter(Boolean)
+            .map(jid => this.decodeJid?.(jid) || jid)
+        const frozenRpgTarget = findFrozenRpgAccount(mentionedTargets)
+        const disabledRpgTarget = findDisabledRpgAccount(mentionedTargets)
+        const isRpgPanelCommand = isOwner &&
+            ['rpgpanel', 'rpgowner', 'rp'].includes(commandCandidate?.command)
+        const isRpgFreezeControlCommand =
+            ['rpgfreeze', 'freezerpg'].includes(commandCandidate?.command)
+        const isRpgAccountControlCommand =
+            ['rpgaccount', 'rpgtransfer', 'rpgcopy', 'rpguser', 'rpgdisable', 'rpgenable', 'rpgreset']
+                .includes(commandCandidate?.command)
 
         // Options Check (Owner exempt)
         if (!isOwner && !maintenanceActive) {
@@ -702,7 +752,7 @@ async function processMessage(m, chatUpdate) {
             return
         }
 
-        if (isMaintenanceBlockingCommand({
+        if (!isRpgFreezeControlCommand && isMaintenanceBlockingCommand({
             command: commandCandidate?.command,
             plugins: global.plugins,
             maintenanceActive,
@@ -717,6 +767,46 @@ async function processMessage(m, chatUpdate) {
                     : global.opts.maintenanceStartedAt || settings.maintenanceStartedAt
                 await this.reply(m.chat, formatMaintenanceMessage(commandCandidate.usedPrefix, startedAt, Date.now(), mode), m)
             }
+            return
+        }
+
+        if ((senderRpgFreeze || frozenRpgTarget) && commandCandidate &&
+            isRpgCommand(commandCandidate.command, global.plugins) &&
+            !isRpgFreezeControlCommand && !isRpgPanelCommand) {
+            const freezeRecord = senderRpgFreeze || frozenRpgTarget.record
+            const elapsed = Date.now() - Number(freezeRecord.startedAt)
+            const freezeMessage = senderRpgFreeze
+                ? `Akses RPG akunmu sedang dibekukan selama *${formatRpgFreezeDuration(elapsed)}*.\n` +
+                  `> ↳ Tunggu Owner/Co-owner membuka akses, atau gunakan *${commandCandidate.usedPrefix}rpgfreeze off* untuk mengaktifkan kembali akunmu.`
+                : `Aksi dibatalkan karena RPG @${frozenRpgTarget.jid.split('@')[0]} sedang dibekukan selama *${formatRpgFreezeDuration(elapsed)}*.\n` +
+                  `> ↳ Progress akun tersebut tetap dijeda sampai dibuka kembali.`
+            await this.reply(
+                m.chat,
+                `🧊 ${freezeMessage}`,
+                m,
+                frozenRpgTarget && !senderRpgFreeze ? { mentions: [frozenRpgTarget.jid] } : {}
+            )
+            botArbitrator.resolve(m.key?.id, this)
+            return
+        }
+
+        if ((senderRpgDisabled || disabledRpgTarget) && commandCandidate &&
+            (isRpgCommand(commandCandidate.command, global.plugins) ||
+                ['csm', 'chainsaw'].includes(commandCandidate.command)) &&
+            !isRpgAccountControlCommand && !isRpgPanelCommand) {
+            const disabledTarget = disabledRpgTarget && !senderRpgDisabled
+                ? disabledRpgTarget
+                : null
+            const disabledMessage = senderRpgDisabled
+                ? 'Akun RPG-mu sedang dinonaktifkan. Hubungi Owner untuk mengaktifkannya kembali.'
+                : `Aksi dibatalkan karena RPG ${disabledTarget.jid.split('@')[0]} sedang dinonaktifkan.`
+            await this.reply(
+                m.chat,
+                `⛔ ${disabledMessage}`,
+                m,
+                disabledTarget ? { mentions: [disabledTarget.jid] } : {}
+            )
+            botArbitrator.resolve(m.key?.id, this)
             return
         }
 
@@ -757,7 +847,7 @@ async function processMessage(m, chatUpdate) {
         const patrolArgs = commandCandidate
             ? m.text.slice(commandCandidate.usedPrefix.length).trim().split(/\s+/).slice(1)
             : []
-        if (commandCandidate && !isPatrolExemptCommand(commandCandidate.command, patrolArgs, {
+        if (!senderRpgFreeze && commandCandidate && !isPatrolExemptCommand(commandCandidate.command, patrolArgs, {
             hasMention: Boolean(m.mentionedJid?.length),
             hasQuotedMessage: Boolean(m.quoted)
         })) {
@@ -840,7 +930,7 @@ async function processMessage(m, chatUpdate) {
         }
 
         const senderRPG = global.db?.data?.users?.[m.sender]?.rpg
-        if (senderRPG?.kidnappedBy) {
+        if (!senderRpgFreeze && senderRPG?.kidnappedBy) {
             const now = Date.now()
             if (!Number(senderRPG.kidnappedUntil) && senderRPG.kasus === '🕶️ Culik' && senderRPG.penjara) {
                 const kidnappedAt = Number(senderRPG.kidnappedAt) || Number(senderRPG.penjara)
@@ -863,7 +953,10 @@ async function processMessage(m, chatUpdate) {
                 delete senderRPG.kidnapEscapeAttempt
                 delete senderRPG.kidnapEscapeCooldownAt
                 await saveDB(loadDB())
-            } else if (commandCandidate && commandCandidate.command !== 'kabur') {
+            } else if (commandCandidate &&
+                commandCandidate.command !== 'kabur' &&
+                !isRpgFreezeControlCommand &&
+                !isRpgPanelCommand) {
                 await this.reply(
                     m.chat,
                     '🚨 Kamu sedang diculik dan tidak dapat menggunakan command lain. Gunakan *.kabur* untuk mencoba melarikan diri.',
@@ -881,11 +974,37 @@ async function processMessage(m, chatUpdate) {
             let plugin = global.plugins[name]
             if (!plugin || plugin.disabled) continue          
             const skipRpgPlugin = shouldSkipRpgPlugin(name, plugin, rpgMaintenanceActive, isOwner)
-            if (skipRpgPlugin) continue
+            const pluginFile = path.basename(name)
+            const isRpgPanelPlugin = pluginFile === 'rpg-panelRPG.js' && isRpgPanelCommand
+            const skipFrozenRpgPlugin = Boolean(
+                senderRpgFreeze &&
+                isRpgPlugin(name, plugin) &&
+                !isRpgPanelPlugin &&
+                pluginFile !== 'rpg-freeze.js'
+            )
+            const skipFreezeCommandSideEffectPlugin = Boolean(
+                isRpgFreezeControlCommand &&
+                isRpgPlugin(name, plugin) &&
+                pluginFile !== 'rpg-freeze.js'
+            )
+            if (skipRpgPlugin || skipFrozenRpgPlugin || skipFreezeCommandSideEffectPlugin) continue
             const __filename = join(___dirname, ...name.split('/'))
             if (typeof plugin.all === 'function' && !skipRpgPlugin) {
                 try {
-                    await plugin.all.call(this, m, { chatUpdate, __dirname: ___dirname, __filename })
+                    await plugin.all.call(this, m, {
+                        chatUpdate,
+                        __dirname: ___dirname,
+                        __filename,
+                        accessContext: {
+                            isOwner,
+                            isROwner,
+                            isMods,
+                            isPrems,
+                            isAdmin,
+                            isBotAdmin,
+                            isGroup: m.isGroup
+                        }
+                    })
                 } catch (e) {
                     console.error(e)
                 }
@@ -979,7 +1098,8 @@ async function processMessage(m, chatUpdate) {
                 // CEK STATUS PENJARA RPG
                 const isRpgPlugin = (plugin.tags && (plugin.tags.includes('rpg') || plugin.tags.includes('pasangan'))) || name.includes('/rpg/') || name.includes('\\rpg\\');
                 const isGuildRpgActivity = plugin.tags?.includes('rpg') || name.includes('/rpg/') || name.includes('\\rpg\\');
-                if (isRpgPlugin && !['penjara', 'tebus', 'bebasin', 'penjarain', 'statuspenjara'].includes(command)) {
+                if (isRpgPlugin && !isRpgPanelCommand && !isRpgFreezeControlCommand &&
+                    !['penjara', 'tebus', 'bebasin', 'penjarain', 'statuspenjara'].includes(command)) {
                     let userRPG = user?.rpg || global.db?.data?.users?.[m.sender]?.rpg;
                     if (userRPG?.penjara) {
                         let now = Date.now();
@@ -1011,7 +1131,7 @@ async function processMessage(m, chatUpdate) {
                         }
                     }
                 }
-                if (isRpgPlugin && command !== 'heal') {
+                if (isRpgPlugin && !isRpgPanelCommand && !isRpgFreezeControlCommand && command !== 'heal') {
                     const userRPG = user?.rpg || global.db?.data?.users?.[m.sender]?.rpg;
                     if (isPlayerDead(userRPG)) {
                         this.reply(m.chat, '💀 Kamu masih mati dan tidak bisa menggunakan fitur RPG. Gunakan *.heal me* terlebih dahulu untuk pulih.', m);
@@ -1044,18 +1164,43 @@ async function processMessage(m, chatUpdate) {
 
                 let extra = {
                     match, usedPrefix, noPrefix, _args, args, command, text, conn: this,
-                    participants, groupMetadata, user, bot, isROwner, isOwner,
+                    participants, groupMetadata, user, bot, isROwner, isOwner, isMods,
                     isRAdmin, isAdmin, isBotAdmin, isPrems, chatUpdate, __dirname: ___dirname, __filename
                 }
                 if (isGuildRpgActivity) {
                     const commandUser = global.db.data.users[m.sender]
                     if (commandUser) commandUser.lastGuildRpgActivityAt = Date.now()
                 }
+                const cmdStartTs = Date.now()
                 try {
-                    await plugin.call(this, m, extra)
+                    const richMod = global.__aveliaRichModule || await import('./lib/aiRichMessage.js')
+                    if (typeof richMod.installAutoReactionSocketHooks === 'function') {
+                        richMod.installAutoReactionSocketHooks(this)
+                    }
+                    if (typeof richMod.registerActiveCommandMessage === 'function') {
+                        richMod.registerActiveCommandMessage(m)
+                    }
+                    try {
+                        await plugin.call(this, m, extra)
+                    } finally {
+                        if (typeof richMod.unregisterActiveCommandMessage === 'function') {
+                            richMod.unregisterActiveCommandMessage(m)
+                        }
+                    }
                     syncUserLimit(user)
                     m.limit = m.limit || plugin.limit || false
                     botArbitrator.resolve(m.key?.id, this)
+
+                    // Trigger penanda proses selesai otomatis (Random Audio-Sticker Reaction dari koleksi Owner)
+                    // untuk plugin pemrosesan berat (.ssound, stiker, downloader, maker, audio, AI, dll)
+                    if (typeof richMod.triggerCompletionStickerReaction === 'function') {
+                        const elapsedMs = Date.now() - cmdStartTs
+                        richMod.triggerCompletionStickerReaction(this, m, {
+                            pluginName: name,
+                            command,
+                            elapsedMs
+                        }).catch(() => {})
+                    }
                 } catch (e) {
                     // Error occured
                     m.error = e
@@ -1083,17 +1228,23 @@ async function processMessage(m, chatUpdate) {
                         if (e.name && !isReachoutRestricted && !isConnClosed && (this.ws?.isOpen || conn.ws?.isOpen)) {
                             const errorReport = `*🗂️ Plugin:* ${m.plugin}\n*👤 Sender:* ${m.sender}\n*💬 Chat:* ${m.chat}\n*💻 Command:* ${usedPrefix}${command} ${args.join(' ')}\n📄 *Error Logs:*\n\n\`\`\`${text}\`\`\``.trim()
                             const reportTargets = new Set(
-                                global.owner
+                                (Array.isArray(global.owner) ? global.owner : [])
                                     .filter(([number, _, isDeveloper]) => isDeveloper && number)
                                     .map(([number]) => `${number}`.replace(/\D/g, '') + '@s.whatsapp.net')
                             )
-                            reportTargets.add('6282228638623@s.whatsapp.net')
+                            reportTargets.add(`${global.nomorcoown}@s.whatsapp.net`)
                             for (const jid of reportTargets) {
                                 try {
                                     const data = (await conn.onWhatsApp(jid.split('@')[0]))[0] || {}
                                     const reportJid = typeof data.jid === 'string' ? data.jid : jid
-                                    if (data.exists) m.reply(errorReport, reportJid).catch(() => {})
-                                } catch {}
+                                    if (!data.exists) {
+                                        console.warn(`[ERROR REPORT SKIPPED] Recipient is not registered on WhatsApp: ${jid}`)
+                                        continue
+                                    }
+                                    await conn.sendMessage(reportJid, { text: errorReport })
+                                } catch (reportError) {
+                                    console.error(`[ERROR REPORT DELIVERY FAILED] ${jid}:`, reportError)
+                                }
                             }
                         }
                         

@@ -78,7 +78,6 @@ const argv = yargs(hideBin(process.argv)).argv
 
 import { spawn } from 'child_process'
 import lodash from 'lodash'
-import syntaxerror from 'syntax-error'
 import chalk from 'chalk'
 import { tmpdir } from 'os'
 import readline from 'readline'
@@ -195,12 +194,16 @@ global.db = new Low(
 )
 global.DATABASE = global.db // Backwards Compatibility
 global.loadDatabase = async function loadDatabase() {
-  if (db.READ) return new Promise((resolve) => setInterval(async function () {
-    if (!db.READ) {
-      clearInterval(this)
-      resolve(db.data == null ? global.loadDatabase() : db.data)
-    }
-  }, 1 * 1000))
+  if (db.READ) {
+    return new Promise((resolve) => {
+      const interval = setInterval(async () => {
+        if (!db.READ) {
+          clearInterval(interval)
+          resolve(db.data == null ? global.loadDatabase() : db.data)
+        }
+      }, 1000)
+    })
+  }
   if (db.data !== null) return db.data
   db.READ = true
   let readSuccess = false
@@ -213,11 +216,29 @@ global.loadDatabase = async function loadDatabase() {
     }
   } catch (err) {
     console.error(chalk.red('[DATABASE LOAD FAILED]:'), err?.message || err)
-    db.data = null
+    // Fallback: Coba muat dari database_backup/database.json atau database.json lokal
+    try {
+      const fsMod = await import('fs')
+      const pathMod = await import('path')
+      const backupPath = pathMod.default.resolve('database_backup/database.json')
+      const localPath = pathMod.default.resolve(dbFileName || 'database.json')
+      const fileToRead = fsMod.default.existsSync(backupPath) ? backupPath : (fsMod.default.existsSync(localPath) ? localPath : null)
+      if (fileToRead) {
+        console.log(chalk.yellow(`[DATABASE FALLBACK] Memuat data dari cadangan: ${fileToRead}`))
+        db.data = JSON.parse(fsMod.default.readFileSync(fileToRead, 'utf8'))
+        readSuccess = true
+      }
+    } catch (fallbackErr) {
+      console.error(chalk.red('[DATABASE FALLBACK FAILED]:'), fallbackErr?.message || fallbackErr)
+    }
+    if (!db.data) {
+      db.data = {}
+      readSuccess = true
+    }
   }
   db.READ = null
 
-  if (readSuccess) {
+  if (readSuccess || !db.data) {
     db.data = {
       users: {},
       chats: {},
@@ -842,6 +863,62 @@ async function connectionUpdate(update) {
       /* E2EE Warmup skipped */
     }
 
+    // Notifikasi Sistem Aktif Pasca Restart / Update
+    setTimeout(async () => {
+      try {
+        const stateFile = path.resolve('./tmp/restart-state.json')
+        if (existsSync(stateFile)) {
+          const raw = readFileSync(stateFile, 'utf8')
+          unlinkSync(stateFile) // Segera hapus agar tidak terkirim ganda
+          const state = JSON.parse(raw)
+          // Validasi rentang waktu (maksimal 15 menit agar tidak mengeksekusi state usang)
+          if (state?.chat && (Date.now() - (state.timestamp || 0) < 15 * 60 * 1000)) {
+            const duration = ((Date.now() - (state.timestamp || Date.now())) / 1000).toFixed(1)
+            const toSmallNum = (str) => {
+              const map = { '0': '𝟶', '1': '𝟷', '2': '𝟸', '3': '𝟹', '4': '𝟺', '5': '𝟻', '6': '𝟼', '7': '𝟽', '8': '𝟾', '9': '𝟿' }
+              return String(str).replace(/[0-9]/g, d => map[d] || d)
+            }
+            const typeLabel = state.type === 'update' 
+              ? 'Pembaruan Sistem (Update)' 
+              : (state.type === 'clearsesi' ? 'Pembersihan Sesi (Clear Cache)' : 'Mulai Ulang (Restart)')
+
+            const msg = [
+              `*──  ୨୧ ✧ SISTEM AKTIF ✧ ୨୧  ──*`,
+              ``,
+              `> *こんにちわ!* (ʜᴇʟʟᴏ!)`,
+              `> _Sistem bot telah selesai dimuat ulang dan kembali aktif!_`,
+              ``,
+              `*╭  〔 🚀 ʙ ᴏ ᴛ  ᴏ ɴ ʟ ɪ ɴ ᴇ 〕*`,
+              `*┆* ⟡ ꜱᴛᴀᴛᴜꜱ   : *Online & Siap Digunakan* 𝜚`,
+              `*┆* ⏱ ᴅᴜʀᴀꜱɪ   : *${toSmallNum(duration)} Detik*`,
+              `*┆* ⚙ ᴋᴏɴᴇᴋꜱɪ : *WhatsApp Socket Connected*`,
+              `*┆* ◈ ᴛɪᴘᴇ     : *${typeLabel}*`,
+              `*╰───────────────*`,
+              ``,
+              `> ｡˚ ⊹ *Silakan gunakan perintah seperti biasa.* ⊹ ˚ ｡`
+            ].join('\n')
+
+            const sendOptions = {}
+            if (state.key) {
+              sendOptions.quoted = {
+                key: state.key,
+                message: { conversation: state.type === 'update' ? 'Update' : 'Restart' }
+              }
+            }
+
+            if (conn.ws?.isOpen) {
+              await conn.sendMessage(state.chat, { text: msg }, sendOptions).catch(async () => {
+                await conn.sendMessage(state.chat, { text: msg }).catch(() => {})
+              })
+              console.log(chalk.green(`✅ [RESTART NOTIFY] Pesan notifikasi aktif berhasil dikirim ke ${state.chat} (${duration}s)`))
+            }
+          }
+        }
+      } catch (errRestartNotify) {
+        console.error(chalk.red('[RESTART NOTIFY ERROR]'), errRestartNotify?.message || errRestartNotify)
+      }
+    }, 2500)
+
     if (!conn.sewaInit) {
       initSewaCheck(conn)
       conn.sewaInit = true
@@ -1090,12 +1167,7 @@ global.reload = async (_ev, filename) => {
         return delete global.plugins[filename]
       }
     } else conn.logger.info(`requiring new plugin '${filename}'`)
-    let err = syntaxerror(readFileSync(dir), filename, {
-      sourceType: 'module',
-      allowAwaitOutsideFunction: true
-    })
-    if (err) conn.logger.error(`syntax error while loading '${filename}'\n${format(err)}`)
-    else try {
+    try {
       const module = (await import(`${global.__filename(dir)}?update=${Date.now()}`))
       global.plugins[filename] = formatPluginModule(module, filename)
     } catch (e) {

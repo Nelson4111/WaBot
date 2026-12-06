@@ -4,6 +4,7 @@ import { resolveLid } from '../../lib/simple.js'
 import { AUCTION_BIDDER_NAMES, AUCTION_ITEMS, getAuctionItemRarity } from '../../lib/rpg-auctionData.js'
 import { BANK_TIERS } from '../../lib/rpg-bankData.js'
 import { filterLeaderboardUsers, getLeaderboardUserIdentity } from '../../lib/leaderboardPrivacy.js'
+import { recordTaxActivity } from '../../lib/rpgTax.js'
 import {
   addRpgMoney,
   compareRpgMoney,
@@ -109,6 +110,18 @@ function getAuctionBids(db, session, itemId) {
     }
   }
   return [...byJid.values()]
+}
+
+function hasFrozenAuctionBidder(db, session) {
+  const itemIds = Array.isArray(session?.itemIds) ? session.itemIds : []
+  const frozenJids = new Set(
+    Object.entries(db.data.users || {})
+      .filter(([, user]) => Number(user?.rpgFreeze?.startedAt) > 0)
+      .map(([jid]) => normalizeJid(jid))
+  )
+  return itemIds.some(itemId =>
+    getAuctionBids(db, session, itemId).some(bid => frozenJids.has(normalizeJid(bid.jid)))
+  )
 }
 
 function getHighestBid(db, session, itemId) {
@@ -254,13 +267,13 @@ function settleOrphanedAuctionBids(db, now) {
   const currentSessionValid = currentSessionItemIds.length === AUCTION_ITEM_LIMIT &&
     new Set(currentSessionItemIds).size === AUCTION_ITEM_LIMIT &&
     currentSessionItemIds.every(id => AUCTION_ITEMS.some(item => item.id === id))
-  const currentSessionEndsAt = currentSessionValid ? Number(currentSession.endsAt) : NaN
   const orphaned = new Map()
 
   for (const [userJid, user] of Object.entries(db.data.users || {})) {
     for (const [itemId, bid] of Object.entries(user?.rpg?.auctionBids || {})) {
       const endsAt = Number(bid?.endsAt)
-      if (!Number.isFinite(endsAt) || endsAt > now || endsAt === currentSessionEndsAt) continue
+      if (!Number.isFinite(endsAt) || endsAt > now ||
+        (currentSessionValid && belongsToAuctionSession(bid, currentSession))) continue
       if (!AUCTION_ITEMS.some(item => item.id === itemId)) continue
       if (!isValidAuctionAmount(bid.amount)) continue
       let session = orphaned.get(endsAt)
@@ -281,10 +294,13 @@ function settleOrphanedAuctionBids(db, now) {
     }
   }
 
+  let settled = false
   for (const session of orphaned.values()) {
+    if (hasFrozenAuctionBidder(db, session)) continue
     settleAuctionSession(db, session, now, { replaceSession: false })
+    settled = true
   }
-  return orphaned.size > 0
+  return settled
 }
 
 function addAuctionHistory(state, entry) {
@@ -379,6 +395,7 @@ function settleAuctionSession(db, session, now = Date.now(), { replaceSession = 
     if (!Array.isArray(account.rpg.auctionHistory)) account.rpg.auctionHistory = []
     account.rpg.auctionHistory.unshift(historyEntry)
     account.rpg.auctionHistory.length = Math.min(account.rpg.auctionHistory.length, AUCTION_HISTORY_LIMIT)
+    recordTaxActivity(db.data, bid.jid, 'transaction', bid.amount)
     addAuctionHistory(state, historyEntry)
   }
 
@@ -441,8 +458,12 @@ function scheduleAuctionClose(endsAt) {
       const db = loadDB()
       const session = db.data.auctionHouse
       if (session && Number(session.endsAt) <= Date.now()) {
-        if (session.bids && typeof session.bids === 'object') restoreAuctionBids(db, session)
-        settleAuctionSession(db, session)
+        if (hasFrozenAuctionBidder(db, session)) {
+          session.endsAt = Date.now() + 60 * 1000
+        } else {
+          if (session.bids && typeof session.bids === 'object') restoreAuctionBids(db, session)
+          settleAuctionSession(db, session)
+        }
         await persistAuctionDB()
       }
       if (db.data.auctionHouse?.endsAt) scheduleAuctionClose(db.data.auctionHouse.endsAt)
@@ -464,9 +485,13 @@ async function getAuctionSession(db, now = Date.now()) {
   let changed = false
 
   if (session && Number.isFinite(Number(session.endsAt)) && Number(session.endsAt) <= now && hasValidItems) {
-    if (session.bids && typeof session.bids === 'object') restoreAuctionBids(db, session)
-    settleAuctionSession(db, session, now)
-    session = data.auctionHouse
+    if (hasFrozenAuctionBidder(db, session)) {
+      session.endsAt = now + 60 * 1000
+    } else {
+      if (session.bids && typeof session.bids === 'object') restoreAuctionBids(db, session)
+      settleAuctionSession(db, session, now)
+      session = data.auctionHouse
+    }
     changed = true
   }
   if (settleOrphanedAuctionBids(db, now)) changed = true
@@ -621,7 +646,7 @@ let handler = async (m, { text = '', usedPrefix, conn, groupMetadata }) => {
       `│ 📖 *PANDUAN LELANG*\n` +
       `╰─━━━━━━━━━━━━━━─\n\n` +
       `> ↳ Pilih item dari tombol *PILIH ITEM / BID* pada *${prefix}ah*. Bot otomatis mengajukan bid Rp 500.000 di atas bid tertinggi, lalu meminta konfirmasi.\n` +
-      `> ↳ Untuk bid manual, ketik *${prefix}ah bid <nomor/nama> <nominal>*. Contoh: *${prefix}ah bid 1 2M*.\n` +
+      `> ↳ Untuk bid manual, ketik *${prefix}ah bid <nomor/nama> <nominal>*. Contoh: *${prefix}ah bid 1 2M* atau *${prefix}ah bid 1 2jt*.\n` +
       `> ↳ Daftar sufiks nominal: *${prefix}ah money*. Bid hanya dikirim setelah kamu menekan tombol konfirmasi; tekan batalkan jika tidak jadi.\n` +
       `> ↳ Saldo dipotong setelah konfirmasi. Dana bid dikembalikan jika kamu kalah; pemenang mengambil hadiah lewat *${prefix}ah vault* lalu *${prefix}ah claim <nomor/nama>*.\n` +
       `> ↳ Ikut bid membutuhkan *Auction Pass* dan kartu bank yang tidak beku. Lelang berlangsung 5 jam.\n\n` +
@@ -633,7 +658,7 @@ let handler = async (m, { text = '', usedPrefix, conn, groupMetadata }) => {
       `╭─❏「 💰 DAFTAR SUFIKS UANG 」❏\n` +
       `│ 💰 NOMINAL RINGKAS UNTUK TAMPILAN & BID\n` +
       `╰─━━━━━━━━━━━━━━─\n\n` +
-      `Gunakan sufiks langsung setelah angka, contoh: *${prefix}ah bid 1 19Qa*.\n` +
+      `Gunakan sufiks langsung setelah angka, contoh: *${prefix}ah bid 1 19Qa* atau *${prefix}ah bid 1 3milyar*.\n` +
       `Nominal bid dan saldo ditampilkan ringkas; nama di bawah menunjukkan nilai tiap sufiks.\n\n` +
       `${getRpgMoneySuffixGuide()}\n\n` +
       `─━━━━━━━━━━━━━━─`
@@ -821,7 +846,7 @@ let handler = async (m, { text = '', usedPrefix, conn, groupMetadata }) => {
       fallbackText: auctionText,
       image: AUCTION_IMAGE,
       noHeader: true,
-      sendInteractive: typeof conn.sendInteractive === 'function'
+      sendInteractive: typeof conn?.sendInteractive === 'function'
         ? interactiveMessage => conn.sendInteractive(m.chat, interactiveMessage, { quoted: m })
         : undefined
     })

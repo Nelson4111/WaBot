@@ -1,3 +1,5 @@
+import { formatFunCheck } from '../../lib/funCheck.js'
+
 let toM = a => '@' + a.split('@')[0]
 
 async function handler(m, { conn }) {
@@ -12,33 +14,17 @@ async function handler(m, { conn }) {
     else if (persentase >= 25) status = "Pas-pasan, Banyakin Skincare. 🧴"
     else status = "Diluar Nalar, Tolong Berhenti Ngaca! 💀"
 
-    let barCount = Math.floor(persentase / 10)
-    let bar = "█".repeat(barCount) + "░".repeat(10 - barCount)
-
-    let caption = `
-╭〔  *G A N T E N G  C H E C K* 〕
-│
-│  ◦ *User* : ${toM(target)}
-│  ◦ *Skor* : ${persentase}%
-│  ◦ *Bar* : [${bar}]
-│
-├─〔  *V E R D I C T* 〕
-│
-│  ◦ ${status}
-│
-╰──────────────────⬣`.trim()
+    let caption = formatFunCheck({
+        title: 'GANTENG CHECK',
+        user: toM(target),
+        score: persentase,
+        verdict: status
+    })
 
     await conn.sendMessage(m.chat, {
         text: caption,
         contextInfo: {
-            mentionedJid: [target],
-            externalAdReply: {
-                title: "Z E T A  S C A N N E R",
-                body: "System Scanning Complete",
-                thumbnailUrl: "https://files.cloudkuimages.guru/images/1afd7760db2c.jpeg",
-                mediaType: 1,
-                renderLargerThumbnail: true
-            }
+            mentionedJid: [target]
         }
     }, { quoted: m })
 }
@@ -46,5 +32,11 @@ async function handler(m, { conn }) {
 handler.help = ['cekganteng']
 handler.tags = ['fun']
 handler.command = /^(cekganteng|gantengcek)$/i
+
+handler.desc = 'Mengukur atau mengecek tingkat ganteng seru-seruan secara acak.'
+handler.tutorial = [
+  '.cekganteng <nama/@user>',
+  'Contoh: .cekganteng @user'
+]
 
 export default handler

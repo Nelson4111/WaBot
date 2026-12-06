@@ -1,3 +1,4 @@
+import { rejectFrozenRpgAccounts } from '../../lib/rpgFreeze.js'
 import {
   sendRpgButtons,
   sendRpgConfirmButtons,
@@ -7,6 +8,7 @@ import { loadDB, saveDB, getUserRPG } from '../../lib/waifuHelper.js'
 import {
   compareRpgMoney,
   formatRpgMoney,
+  formatRpgNumber,
   normalizeRpgMoney,
   parseRpgMoneyAmount,
   subtractRpgMoney
@@ -15,6 +17,7 @@ import {
   INTERSTELLAR_ITEMS,
   INTERSTELLAR_PLANETS
 } from '../../lib/rpg-exploreData.js'
+import { getStorageCapacity, getStorageCount } from '../../lib/rpg-storage.js'
 import { filterRpgPanelUsers, isValidRpgUserId } from '../../lib/rpgLeaderboard.js'
 import {
   filterLeaderboardUsers,
@@ -38,10 +41,11 @@ function getOwnedItems(rpg) {
     .filter(item => item.quantity > 0)
 }
 
-function formatInventory(items, prefix, stellarCredit) {
+function formatInventory(items, prefix, stellarCredit, capacity, storedCount) {
   if (!items.length) {
     return `╭─❏「 🎒 INTERSTELLAR INVENTORY 」❏\n` +
-      `│ 💠 Stellar Credit: ${stellarCredit.toLocaleString()}\n` +
+      `│ 💠 Stellar Credit: ${formatRpgNumber(stellarCredit)}\n` +
+      `│ 📦 Kapasitas item: ${formatRpgNumber(storedCount)}/${formatRpgNumber(capacity)}\n` +
       `│ Inventory antarbintangmu masih kosong.\n` +
       `│ Gunakan *${prefix}explore* untuk mencari item.\n` +
       `╰─━━━━━━━━━━━━━━─`
@@ -49,9 +53,11 @@ function formatInventory(items, prefix, stellarCredit) {
 
   return `╭─❏「 🎒 INTERSTELLAR INVENTORY 」❏\n` +
     `╰─━━━━━━━━━━━━━━─\n\n` +
-    `💠 Stellar Credit: ${stellarCredit.toLocaleString()}\n\n` +
+    `💠 Stellar Credit: ${formatRpgNumber(stellarCredit)}\n\n` +
+
+    `📦 Kapasitas item: ${formatRpgNumber(storedCount)}/${formatRpgNumber(capacity)}\n\n` +
     items.map((item, index) =>
-      `> ${index + 1}. ${item.name} ×${item.quantity}`
+      `> ${index + 1}. ${item.name} ×${formatRpgNumber(item.quantity)}`
     ).join('\n\n') +
     `\n\n💡 Jual dengan *${prefix}int sell <all/nomor/nama item>*.`
 }
@@ -364,7 +370,13 @@ if (mode === 'exchange' || mode === 'tukar') {
   }
 
   if (mode === 'inventory') {
-    return m.reply(formatInventory(items, prefix, stellarCredit))
+    return m.reply(formatInventory(
+      items,
+      prefix,
+      stellarCredit,
+      getStorageCapacity(rpg),
+      getStorageCount(rpg, 'stellar')
+    ))
   }
 
   if (mode === 'credit') {
@@ -378,7 +390,8 @@ if (mode === 'exchange' || mode === 'tukar') {
       return m.reply(`Format: *${prefix}int gift <sc/stellar/credit> <tag/reply> <nominal>*`)
     }
 
-    const target = m.mentionedJid?.[0] || m.quoted?.sender
+    const rawTarget = m.mentionedJid?.[0] || m.quoted?.sender
+    const target = rawTarget && conn.decodeJid ? conn.decodeJid(rawTarget) : rawTarget
     const amountInput = m.mentionedJid?.length
       ? giftArgs.slice(2).find(arg => !arg.startsWith('@'))
       : m.quoted
@@ -393,6 +406,7 @@ if (mode === 'exchange' || mode === 'tukar') {
       )
     }
     if (target === m.sender) return m.reply('❌ Tidak bisa mengirim Stellar Credit ke diri sendiri.')
+    if (await rejectFrozenRpgAccounts(m, [m.sender, target], db.users)) return
     const targetAccount = getUserRPG(db, target)
     if (!targetAccount?.rpg) return m.reply('❌ Target belum memiliki data RPG.')
     if (stellarCredit < amount) return m.reply('❌ Stellar Credit kamu tidak cukup.')

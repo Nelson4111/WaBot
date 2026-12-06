@@ -13,6 +13,9 @@ const CORE_COMMANDS = [
   ['.inv', 'Melihat inventory dan equipment'],
   ['.gudang', 'Melihat stok item'],
   ['.mining', 'Mencari ore'],
+  ['.diving / .nyelam', 'Menyelam untuk mencari harta bawah laut'],
+  ['.logging / .nebang', 'Menebang pohon untuk mendapatkan kayu dan material'],
+  ['.farm / .farm guide / .farming', 'Daftar command, panduan, dan panen kebun serta hasil ternak'],
   ['.dungeon', 'Melawan monster dungeon'],
   ['.arena', 'Menantang pemain lain'],
   ['.kerja', 'Bekerja dan mendapatkan penghasilan'],
@@ -45,8 +48,100 @@ const CORE_COMMANDS = [
   ['.guide', 'Membuka panduan detail RPG']
 ]
 
+const RPG_ACTIVITY_SECTIONS = [
+  {
+    title: '🧭 PETUALANGAN & EKSPLORASI',
+    activities: [
+      ['Petualangan', 'adventure', 'Mulai dan kembangkan progres petualangan RPG.'],
+      ['Pendakian gunung', 'mt', 'Pilih gunung, mendaki solo atau bersama tim.'],
+      ['Berburu makhluk', 'pokemon / ghost', 'Berburu dan bertarung melawan Pokémon atau hantu.'],
+      ['Jelajah antarbintang', 'explore', 'Jelajahi planet; perlu Interstellar Gateway dari Stellar Card.']
+    ]
+  },
+  {
+    title: '🌿 MENGUMPULKAN SUMBER DAYA',
+    activities: [
+      ['Memancing', 'mancing / fishing / pancing', 'Tangkap ikan dengan beragam ukuran dan tier.'],
+      ['Mining', 'mining / tambang', 'Cari ore dan material tambang.'],
+      ['Diving', 'diving / nyelam', 'Menyelam untuk mencari harta laut.'],
+      ['Logging', 'logging / nebang', 'Tebang pohon untuk mendapatkan kayu dan material.'],
+      ['Mulung', 'mulung / scavenge', 'Cari barang dan material.'],
+      ['Bertani', 'tanam / panen / farming', 'Tanam tanaman, panen, dan kumpulkan hasil kebun serta ternak.'],
+      ['Beternak', 'ternak / peternakan / kawin / icu', 'Kelola dan rawat hewan ternak, lalu kawinkan untuk mendapatkan hybrid.']
+    ]
+  },
+  {
+    title: '🛠️ PRODUKSI & KREASI',
+    activities: [
+      ['Crafting & peleburan', 'craft / forge', 'Buat item atau lebur material untuk kebutuhan crafting.'],
+      ['Masak', 'masak / dapur', 'Buat resep dari bahan yang tersedia.']
+    ]
+  },
+  {
+    title: '🐾 PET & KARAKTER',
+    activities: [
+      ['Merawat dan melatih pet', 'pet feed / pet walk / pet play / pet train / pet hunt / pet dispatch / pet battle / pet breed', 'Rawat, latih, ajak berburu, bertarung, atau kembangbiakkan pet.'],
+      ['Gym', 'gym', 'Berlatih untuk mendapatkan EXP dan meningkatkan statistik.'],
+      ['Aktivitas rumah', 'home act', 'Lakukan aktivitas di rumah dan dapatkan hasil sesuai fasilitas.']
+    ]
+  },
+  {
+    title: '⚔️ PERTARUNGAN & KRIMINAL',
+    activities: [
+      ['Dungeon', 'dungeon', 'Lawan monster dan dapatkan hadiah.'],
+      ['Arena & balapan', 'versus / balap / run / drift / jambak / panco / dance / tampar / tinju', 'Tantang pemain lain dalam duel, balapan, dan pertandingan.'],
+      ['Aksi kriminal', 'copet / begal / rampok / jarah / culik / bunuh / fitnah', 'Lakukan aksi kriminal dengan risiko dan konsekuensi RPG.'],
+      ['Aktivitas penjara', 'penjara routine / penjara talk / kabur', 'Jalani rutinitas penjara atau coba melarikan diri.'],
+      ['Rehabilitasi', 'rh mulai / rh kerja / rh sosial / rh ibadah / rh olahraga / rh belajar', 'Ikuti program rehabilitasi untuk memulihkan status kriminal.']
+    ]
+  },
+  {
+    title: '💼 PEKERJAAN & EKONOMI',
+    activities: [
+      ['Bekerja', 'job work', 'Kerjakan pekerjaan untuk mendapatkan penghasilan.'],
+      ['Investasi & trading', 'invest / trading', 'Kelola investasi dan aktivitas trading.'],
+      ['Casino', 'casino', 'Mainkan beragam permainan casino.'],
+      ['Lottery', 'lottery', 'Beli tiket dan ikuti lottery.'],
+      ['Koleksi & lelang', 'cl / lelang', 'Kumpulkan item dan ikuti lelang koleksi.'],
+      ['Kelola cafe', 'cafe', 'Bangun dan kelola stok, menu, serta staf cafe.'],
+      ['Restoran & masakan', 'restoran / dapur / masak', 'Kelola masakan serta transaksi restoran.'],
+      ['Simulasi YouTube', 'buatyt / room / liveyt / kolab', 'Buat channel, live streaming, dan kolaborasi.'],
+      ['Hadiah harian', 'daily', 'Klaim hadiah dan jaga streak harian.']
+    ]
+  },
+  {
+    title: '🤝 SOSIAL & AKTIVITAS TAMBAHAN',
+    activities: [
+      ['Misi & pesta guild', 'guild misi / guild party / misiguild / pestaguild', 'Jalankan misi dan aktivitas bersama anggota guild.'],
+      ['Latihan & perang guild', 'guild latihan / latihanguild / guildwar', 'Latih anggota atau ikuti perang antarguild.'],
+      ['Relationship & keluarga', 'rship date / rship kid', 'Jalankan aktivitas pasangan dan pengasuhan anak.'],
+      ['Mode RPG Chainsaw Man', 'csm about', 'Buka dunia RPG CSM yang terpisah dari Avelia RPG.']
+    ]
+  }
+]
+
 let handler = async (m, { conn, text, usedPrefix }) => {
   const action = text?.trim().toLowerCase()
+
+  if (['aktivitas', 'activity', 'activities'].includes(action)) {
+    let cap = `╭─❏「 🎮 AKTIVITAS RPG 」❏\n`
+    cap += `│ Pilih aktivitas untuk mulai bermain.\n`
+    cap += `╰─━━━━━━━━━━━━━━─\n\n`
+    for (const section of RPG_ACTIVITY_SECTIONS) {
+      cap += `*${section.title}*\n`
+      for (const [title, command, description] of section.activities) {
+        const commands = command.split(' / ').map(name => `${usedPrefix}${name}`).join(' / ')
+        cap += `> *${title}* — *${commands}*\n`
+        cap += `> ↳ ${description}\n`
+      }
+      cap += `\n`
+    }
+    cap += `─━━━━━━━━━━━━━━─\n`
+    cap += `💡 Sebagian aktivitas perlu akun RPG, item, fasilitas, cooldown, atau syarat grup tertentu.\n`
+    cap += `⚠️ Mining, mancing, diving, logging, farming, adventure, dan explore juga memiliki mode *ilegal* dengan risiko.\n`
+    cap += `Ketik *${usedPrefix}rpg command* untuk melihat command RPG lainnya.`
+    return m.reply(cap)
+  }
 
   if (action === 'info') {
     return m.reply(
@@ -60,6 +155,9 @@ let handler = async (m, { conn, text, usedPrefix }) => {
       `> ↳ Cek perkembangan lewat *.inv*, *.rpgstat*, dan *.cooldown*.\n\n` +
       `⛏️ *AKTIVITAS & PERTARUNGAN*\n` +
       `> ↳ Cari material dan ore lewat *.mining*.\n` +
+      `> ↳ Cari harta laut lewat *.diving* dan kayu lewat *.logging*.\n` +
+      `> ↳ Usaha ilegal: *.mining ilegal* (ledakan), *.mancing ilegal* (jaring listrik), *.diving ilegal*, *.logging ilegal* (pembalakan liar/bakar hutan), *.adventure ilegal*, dan *.explore ilegal*.\n` +
+      `> ↳ Usaha ilegal memberi hasil ×1,5 dan +1 poin kriminal per percobaan; ada risiko gagal/tertangkap dan cooldown 2× aktivitas biasa.\n` +
       `> ↳ Lawan monster dan dapatkan reward lewat *.dungeon*.\n` +
       `> ↳ Ikuti lima arena: jambak, panco, dance, tampar, dan tinju.\n` +
       `> ↳ Ikuti aktivitas kriminal seperti copet, begal, rampok, jarah, culik, bunuh, fitnah, dan Aniaya dengan risiko poin kriminal serta penjara.\n\n` +
@@ -70,6 +168,9 @@ let handler = async (m, { conn, text, usedPrefix }) => {
       `> ↳ Gunakan *.casino* untuk berbagai permainan dengan batas harian dan cooldown per game.\n\n` +
       `🌾 *KEBUN, TERNAK & MASAKAN*\n` +
       `> ↳ Tanam dan panen tanaman lewat *.kebun*, *.tanam*, dan *.panen*.\n` +
+      `> ↳ Gunakan *.farm* untuk daftar command, *.farm guide* untuk panduan, atau *.farming* untuk mengambil panen dan hasil ternak sekaligus.\n` +
+      `> ↳ *.farming ilegal* memberi hasil ×1,5 dan +1 poin kriminal, dengan risiko gagal atau dipenjara; cooldown 2× lebih lama.\n` +
+      `> ↳ Hasil ternak bisa dikumpulkan kembali setiap 2 menit; hewan tetap hidup.\n` +
       `> ↳ Beli dan rawat hewan lewat *.ternak*, lalu ambil hasil atau sembelih.\n` +
       `> ↳ Kawinkan hewan dan temukan hybrid baru lewat *.kawin*.\n` +
       `> ↳ Masak resep lewat *.dapur* dan *.masak*, lalu simpan di *.kulkas* untuk digunakan lewat *.makan*.\n\n` +
@@ -133,7 +234,7 @@ let handler = async (m, { conn, text, usedPrefix }) => {
   )
 }
 
-handler.help = ['rpg', 'rpg command', 'rpg info']
+handler.help = ['rpg', 'rpg aktivitas', 'rpg activity', 'rpg command', 'rpg info']
 handler.tags = ['rpg']
 handler.command = /^rpg$/i
 handler.group = true

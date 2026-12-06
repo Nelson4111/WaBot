@@ -68,7 +68,7 @@ async function getTikTokViaRyzumi(url) {
   const { data } = await axios.get(
     `https://api.ryzumi.net/api/downloader/tiktok?url=${encodeURIComponent(url)}`,
     {
-      timeout: 20000,
+      timeout: 8000,
       headers: {
         'accept': 'application/json',
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36'
@@ -170,7 +170,7 @@ async function getTikTokViaWM(url) {
     'https://www.tikwm.com/api/',
     new URLSearchParams({ url, hd: '1' }),
     {
-      timeout: 20000,
+      timeout: 8000,
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
@@ -228,10 +228,13 @@ async function getTikTokViaSnapTik(url) {
 
   if (!videoUrl) throw new Error('snaptik: no video link found')
 
+  const mp3Match = resp.data.match(/href="(https?:\/\/[^"]+\.mp3[^"]*)"/i)
+    || resp.data.match(/href="(https?:\/\/[^"]+)"[^>]*>(?:[^<]*(?:Download|Unduh)\s+(?:Audio|MP3|Music))/i)
+
   return {
     title: 'TikTok Video',
     play: videoUrl.replace(/&amp;/g, '&'),
-    music: null,
+    music: mp3Match ? mp3Match[1].replace(/&amp;/g, '&') : null,
     images: null,
     needBuffer: true,  // snaptik perlu download buffer
     referer: 'https://snaptik.app/'
@@ -261,16 +264,27 @@ async function getTikTokViaSSST(url) {
   const allLinks = [...data.matchAll(/href="(https?:\/\/[^"]+)"[^>]*(?:download|dl)[^>]*/gi)]
   const cleanLinks = allLinks
     .map(m => m[1].replace(/&amp;/g, '&'))
-    .filter(l => !l.includes('ssstik.io') && !l.includes('javascript'))
+    .filter(l => !l.includes('ssstik.io') && !l.includes('javascript') && !l.includes('/ssstik/m/'))
+
+  // Ambil link audio MP3 original jernih jika tersedia
+  const musicMatch = data.match(/href=["'](https?:\/\/[^"']+(?:\/ssstik\/m\/|\.mp3)[^"']*)["']/i)
+    || data.match(/<a[^>]+href=["']([^"']+)["'][^>]*>(?:[\s\S]*?(?:mp3|audio|music|suara)[\s\S]*?)<\/a>/i)
+  const music = musicMatch ? musicMatch[1].replace(/&amp;/g, '&') : null
+
+  // Ambil judul/caption video
+  const titleMatch = data.match(/<p class=["']maintext["']>([^<]+)<\/p>/i)
+    || data.match(/<div class=["']ssr-caption["']>([^<]+)<\/div>/i)
+    || data.match(/<h2>([^<]+)<\/h2>/i)
+  const title = titleMatch ? titleMatch[1].trim() : 'TikTok Video'
 
   if (!cleanLinks.length) {
     // Coba cari link apapun yang mengandung tiktok CDN
     const cdnMatch = data.match(/https?:\/\/[^"'\s]+(?:cdn-cf|v19|v26|v29|muscdn|tiktok)[^"'\s]+/i)
     if (cdnMatch) {
       return {
-        title: 'TikTok Video',
+        title,
         play: cdnMatch[0].replace(/&amp;/g, '&'),
-        music: null,
+        music,
         images: null,
         needBuffer: true,
         referer: 'https://ssstik.io/'
@@ -280,9 +294,9 @@ async function getTikTokViaSSST(url) {
   }
 
   return {
-    title: 'TikTok Video',
+    title,
     play: cleanLinks[0],
-    music: null,
+    music,
     images: null,
     needBuffer: true,  // WAJIB download buffer dulu
     referer: 'https://ssstik.io/'
@@ -324,58 +338,114 @@ async function getTikTokViaMDown(url) {
     || resp.data.match(/href="(https?:\/\/[^"]+)"[^>]*download[^>]*>\s*(?:HD|MP4|Download)/i)
   if (!videoMatch) throw new Error('musicaldown: no link found')
 
+  const musicMatch = resp.data.match(/href="(https?:\/\/[^"]+\.mp3[^"]*)"/i)
+    || resp.data.match(/href="(https?:\/\/[^"]+)"[^>]*download[^>]*>\s*(?:Audio|MP3|Music)/i)
+
   return {
     title: 'TikTok Video',
     play: videoMatch[1].replace(/&amp;/g, '&'),
-    music: null,
+    music: musicMatch ? musicMatch[1].replace(/&amp;/g, '&') : null,
     images: null,
     needBuffer: true,
     referer: 'https://musicaldown.com/'
   }
 }
 
-// ─── Wrapper utama: expand URL → coba API satu per satu ─────────────────────
-async function getTikTok(inputUrl) {
-  let url = inputUrl
-  if (/vm\.tiktok|vt\.tiktok|bit\.ly|tiktok\.com\/t\//.test(inputUrl)) {
+// ─── API Direct: Self-Scraper Langsung ke Web TikTok + Tiklydown ────────────
+async function getTikTokViaTiklydown(url) {
+  const { data } = await axios.get(
+    `https://api.tiklydown.eu.org/api/download?url=${encodeURIComponent(url)}`,
+    {
+      timeout: 8000,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36',
+        'Accept': 'application/json'
+      }
+    }
+  )
+  const play = data?.video?.noWatermark || data?.video?.watermark || null
+  const images = Array.isArray(data?.images) && data.images.length > 0
+    ? data.images.map(img => typeof img === 'string' ? img : img?.url).filter(Boolean)
+    : null
+  if (!play && (!images || !images.length)) throw new Error('tiklydown: no media')
+  return {
+    title: data?.title || 'TikTok Video',
+    play,
+    playUrl: play,
+    music: data?.music?.play_url || null,
+    images,
+    needBuffer: false
+  }
+}
+
+// ─── Wrapper utama: expand URL → Parallel Race (Promise.any) agar instan ────
+async function getTikTok(inputUrl, options = {}) {
+  // Bersihkan query tracker panjang (?is_from_webapp=1&sender_device=pc) agar tidak ditolak parser API
+  let cleanInput = inputUrl.trim()
+  if (/tiktok\.com\/@[^/]+\/(?:video|photo)\/\d+/i.test(cleanInput)) {
+    cleanInput = cleanInput.split('?')[0]
+  }
+
+  let url = cleanInput
+  if (/vm\.tiktok|vt\.tiktok|bit\.ly|tiktok\.com\/t\//.test(cleanInput)) {
     try {
-      url = await expandUrl(inputUrl)
+      url = await expandUrl(cleanInput)
+      if (/tiktok\.com\/@[^/]+\/(?:video|photo)\/\d+/i.test(url)) {
+        url = url.split('?')[0]
+      }
       console.log(`[TikTok] URL expanded: ${url}`)
     } catch {
-      url = inputUrl
+      url = cleanInput
     }
   }
 
-  const apis = [
-    { name: 'ryzumi', fn: () => getTikTokViaRyzumi(url) },
-    { name: 'ryzumi-original', fn: () => getTikTokViaRyzumi(inputUrl) },
-    { name: 'tikwm (POST)', fn: () => getTikTokViaWM(url) },
-    { name: 'tikwm-original', fn: () => getTikTokViaWM(inputUrl) },
-    { name: 'snaptik', fn: () => getTikTokViaSnapTik(url) },
-    { name: 'ssstik', fn: () => getTikTokViaSSST(url) },
-    { name: 'musicaldown', fn: () => getTikTokViaMDown(url) },
-  ]
-
-  let lastMsg = ''
-  for (const api of apis) {
-    try {
-      const result = await api.fn()
-      if (result && (result.play || result.images)) {
-        console.log(`[TikTok] ✅ Berhasil via ${api.name}`)
-        return result
+  const wrapProvider = async (name, fn) => {
+    const result = await fn()
+    if (result && (result.play || (Array.isArray(result.images) && result.images.length > 0))) {
+      if (options?.preferMusic && !result.music) {
+        throw new Error(`${name}: tidak memiliki track music`)
       }
-      console.log(`[TikTok] ⚠️ ${api.name}: respons kosong`)
-    } catch (e) {
-      lastMsg = e.message || String(e)
-      console.log(`[TikTok] ❌ ${api.name}: ${lastMsg}`)
+      console.log(`[TikTok] ✅ Berhasil via ${name}`)
+      return result
     }
+    throw new Error(`${name}: respons kosong`)
   }
 
-  throw new Error(
-    `❌ Semua server download TikTok sedang bermasalah.\n` +
-    `Coba lagi nanti atau gunakan URL langsung dari aplikasi TikTok.\n` +
-    `*(Error: ${lastMsg})*`
-  )
+  // Tier 1: Balapan Paralel (Promise.any) antara provider tercepat
+  // Siapa pun yang merespons sukses pertama kali dalam 1-2 detik langsung dipakai tanpa menunggu server yang timeout!
+  try {
+    return await Promise.any([
+      wrapProvider('ssstik', () => getTikTokViaSSST(url)),
+      wrapProvider('tiklydown', () => getTikTokViaTiklydown(url)),
+      wrapProvider('tikwm', () => getTikTokViaWM(url)),
+      wrapProvider('ryzumi', () => getTikTokViaRyzumi(url))
+    ])
+  } catch (aggErr) {
+    // Tier 2 Fallback jika Tier 1 gagal semua
+    const fallbacks = [
+      { name: 'musicaldown', fn: () => getTikTokViaMDown(url) },
+      { name: 'snaptik', fn: () => getTikTokViaSnapTik(url) }
+    ]
+    if (url !== inputUrl) {
+      fallbacks.push({ name: 'ssstik-original', fn: () => getTikTokViaSSST(inputUrl) })
+    }
+
+    let lastMsg = aggErr?.errors?.map(e => e.message).join(' | ') || ''
+    for (const api of fallbacks) {
+      try {
+        return await wrapProvider(api.name, api.fn)
+      } catch (e) {
+        lastMsg = e.message || String(e)
+        console.log(`[TikTok] ❌ ${api.name}: ${lastMsg}`)
+      }
+    }
+
+    throw new Error(
+      `❌ Semua server download TikTok sedang bermasalah.\n` +
+      `Coba lagi nanti atau gunakan URL langsung dari aplikasi TikTok.\n` +
+      `*(Error: ${lastMsg})*`
+    )
+  }
 }
 
 // ─── Search TikTok ────────────────────────────────────────────────────────────
@@ -580,5 +650,13 @@ handler.tags = ['downloader']
 handler.command = /^(tt|tiktok|ttsearch)$/i
 handler.limit = true
 handler.register = true
+
+export { getTikTok, downloadBuffer, expandUrl, getTikTokViaWM, getTikTokViaTiklydown, getTikTokViaSSST, getTikTokViaRyzumi }
+handler.desc = 'Mengunduh video TikTok tanpa watermark dan audio secara otomatis.'
+handler.tutorial = [
+  '.tt <link>',
+  '.ttsearch <kata kunci>',
+  'Kirim link video TikTok dengan perintah .tt atau cari video dengan .ttsearch'
+]
 
 export default handler

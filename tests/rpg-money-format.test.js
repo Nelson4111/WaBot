@@ -45,6 +45,15 @@ test('money parser supports decimal-comma suffixes and grouped thousands without
   assert.equal(parseRpgMoneyAmount('1,5'), null)
 })
 
+test('money parser accepts Indonesian suffixes without changing English suffix values', () => {
+  assert.equal(parseRpgMoneyAmount('2rb'), 2_000)
+  assert.equal(parseRpgMoneyAmount('2jt'), 2_000_000)
+  assert.equal(parseRpgMoneyAmount('3milyar'), 3_000_000_000)
+  assert.equal(parseRpgMoneyAmount('4triliun'), 4_000_000_000_000)
+  assert.equal(parseRpgMoneyAmount('2M'), 2_000_000)
+  assert.equal(parseRpgMoneyAmount('3B'), 3_000_000_000)
+})
+
 test('BigInt values serialize as tagged decimal strings and normalize on currency load', () => {
   const serialized = JSON.stringify({ money: 9007199254740993n }, (_, value) =>
     typeof value === 'bigint' ? serializeRpgBigInt(value) : value
@@ -91,4 +100,20 @@ test('normalizes large relationship gift and child-care offer amounts', () => {
   normalizeRpgMoneyData(data)
   assert.equal(data.users.player.rpg.rshipGiftDraft.amount, 43982362985705680000n)
   assert.equal(data.users.player.rpg.pendingChildFosterOffer.amount, 43982362985705680000n)
+})
+
+test('normalizes saved daily restreak costs at both user and RPG levels', () => {
+  const amount = '__RPG_BIGINT__:9007199254740993'
+  const data = {
+    users: {
+      player: {
+        dailyRestreakCost: amount,
+        rpg: { dailyRestreakCost: amount }
+      }
+    }
+  }
+
+  normalizeRpgMoneyData(data)
+  assert.equal(data.users.player.dailyRestreakCost, 9007199254740993n)
+  assert.equal(data.users.player.rpg.dailyRestreakCost, 9007199254740993n)
 })

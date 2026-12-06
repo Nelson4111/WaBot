@@ -32,7 +32,23 @@ const formatDuration = (ms) => {
     return `${minutes} Menit`
 }
 
-let handler = async (m, { conn, usedPrefix: _p }) => {
+let handler = async (m, { conn, text, usedPrefix: _p, command, isOwner, isROwner, isMods, isAdmin, isBotAdmin, isPrems }) => {
+  // Jika user mengetik .help <nama_fitur / kata_kunci> (atau .? <fitur>),
+  // ambil tutorial & penjelasan langsung dari file plugin terkait (Single Source of Truth)!
+  if (text && text.trim() && /^(help|\?|menu)$/i.test(command)) {
+    const query = text.trim()
+    // Jangan intercept jika argumennya adalah sub-menu kategori yang ditangani plugin lain
+    if (!/^(all|utama|main)$/i.test(query)) {
+      const { pluginKnowledgeIndex } = await import('../../lib/ai/knowledge/PluginKnowledgeIndex.js')
+      const helpCard = pluginKnowledgeIndex.formatHelpLookupResponse(query, _p, {
+        isOwner, isROwner, isMods, isAdmin, isBotAdmin, isPrems, isGroup: m.isGroup
+      })
+      if (helpCard) {
+        return m.reply(helpCard)
+      }
+    }
+  }
+
   if (await replyIfMenuDisabled(conn, m)) return
 
   let name = m.pushName || await conn.getName(m.sender)
@@ -172,6 +188,7 @@ ${donorText}
           highlight_label: 'Populer',
           rows: [
             { header: 'Utama', title: 'Semua Perintah', description: 'Tampilkan seluruh menu bot', id: `${_p}allmenu` },
+            { header: 'Update', title: 'Info Pembaruan (News)', description: 'Stiker suara, PTV video bulat, teks sekali lihat', id: `${_p}news` },
             { header: 'AI', title: 'AI & ChatBot', description: 'Fitur ChatGPT, Claude, AI Edit, dll', id: `${_p}menuai` },
             { header: 'Anime', title: 'Anime & Wibu', description: 'Fitur Anime, Waifu, Gambar Anime', id: `${_p}menuanime` },
             { header: 'Audio', title: 'Audio & Soundboard', description: '20+ efek suara, VN, sound meme, toaudio', id: `${_p}menuaudio` },
@@ -193,8 +210,8 @@ ${donorText}
             { header: 'RPG', title: 'Roleplay Game', description: 'Game RPG petualangan klasik', id: `${_p}menurpg` },
             { header: 'Pencarian', title: 'Pencarian Data', description: 'Search data & scraper', id: `${_p}menusearch` },
             { header: 'Stalker', title: 'Stalker Sosmed', description: 'Stalk akun Instagram, TikTok, dll', id: `${_p}menustalker` },
-            { header: 'Stiker', title: 'Pembuat Stiker', description: 'Buat stiker foto, teks, video', id: `${_p}menusticker` },
-            { header: 'Alat', title: 'Alat & Utilitas', description: 'Tools pembantu sehari-hari', id: `${_p}menutools` },
+            { header: 'Stiker', title: 'Pembuat Stiker', description: 'Stiker foto, video, & stiker bersuara (.ssound)', id: `${_p}menusticker` },
+            { header: 'Alat', title: 'Alat & Utilitas', description: 'Video bulat (.ptv), teks sekali lihat (.vo), dll', id: `${_p}menutools` },
             { header: 'Waifu', title: 'Virtual Waifu Anime', description: 'Simulasi & rawat karakter MyAnimeList', id: `${_p}menuwaifu` },
             { header: 'Apresiasi', title: 'Thanks To & Donatur', description: 'Kontributor & daftar donatur bot', id: `${_p}thanksto` }
           ]
@@ -256,17 +273,7 @@ ${donorText}
     }
 
     if (!sent) {
-      if (menuThumb && Buffer.byteLength(caption, 'utf8') <= 1024) {
-        await conn.sendMessage(m.chat, {
-          image: menuThumb,
-          caption,
-          footer,
-          mentions,
-          contextInfo
-        }, { quoted: m })
-      } else {
-        await sendMenuText(conn, m.chat, caption, { quoted: m, contextInfo, mentions })
-      }
+      await sendMenuText(conn, m.chat, caption, { quoted: m, contextInfo, mentions })
     }
 
     // Send Background Voice Note
@@ -289,8 +296,14 @@ ${donorText}
   }
 }
 
-handler.help = ['menu']
+handler.help = ['menu', 'help [nama_fitur]']
 handler.tags = ['main']
+handler.desc = 'Menampilkan menu utama bot atau mencari panduan tutorial lengkap dari suatu fitur/command (contoh: .help ssound atau .help sticker).'
+handler.tutorial = [
+  'Ketik .menu untuk membuka daftar menu utama',
+  'Ketik .help <nama_command> (contoh: .help ssound) untuk melihat fungsi & tutorial cara pakai fitur tertentu',
+  'Ketik .help <topik> (contoh: .help stiker suara) untuk mencari fitur yang mendekati'
+]
 handler.command = /^(menu|help|\?)$/i
 handler.limit = false
 

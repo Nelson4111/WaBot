@@ -10,6 +10,7 @@ import {
   CSM_PICTURES
 } from '../../../lib/rpg-libmyCSM.js'
 import { header, getCommandCount, sendCsmReply } from '../lib/utils.js'
+import { isSuspendedOwnerNumber } from '../../../lib/ownerAccess.js'
 
 export async function handleAbout(ctx) {
   const { m, conn, wdb } = ctx
@@ -21,7 +22,9 @@ export async function handleAbout(ctx) {
 
   const aboutSettings = wdb.csmAbout && typeof wdb.csmAbout === 'object' ? wdb.csmAbout : {}
   const developerValue = String(aboutSettings.developer || 'Eza').replace(/^@/, '')
-  const developerNumber = developerValue === '6282228638623' ? 'Eza' : developerValue
+  const isOwnerContact = developerValue.replace(/\D/g, '') === String(global.nomorcoown || '').replace(/\D/g, '') ||
+    isSuspendedOwnerNumber(developerValue)
+  const developerNumber = isOwnerContact ? 'Eza' : developerValue
   const supportedBy = aboutSettings.supported || 'Nelson'
   let cap = header('📜 TENTANG CSM RPG') + '\n\n'
 

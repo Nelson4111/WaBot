@@ -1,4 +1,4 @@
-import { sticker, addExif } from '../../lib/sticker.js'
+import { sticker, addExif, directVideoToSticker } from '../../lib/sticker.js'
 import uploadFile from '../../lib/uploadFile.js'
 import { Sticker } from 'wa-sticker-formatter'
 import { sendDualGroupMessage } from '../../lib/dual-group-message.js'
@@ -11,6 +11,7 @@ import path from 'path'
 import { PassThrough } from 'stream'
 import archiver from 'archiver'
 import sharp from 'sharp'
+import { extractTimeRange, getVideoDuration, trimVideoBuffer, formatTrimPrompt } from '../../lib/videoTrim.js'
 
 let handler = async (m, { conn, args, usedPrefix, command }) => {
   // function react lokal khusus di plugin ini
@@ -35,17 +36,67 @@ let handler = async (m, { conn, args, usedPrefix, command }) => {
 
     await react('🕒') // reaction mulai
 
-    let [packname, ...authorArr] = args.join` `.split`|`
-    packname = packname || global.stickpack || 'Avelia Pack'
-    let author = authorArr.join`|` || global.stickauth || 'Avelia'
+    const timeRange = extractTimeRange(args.join(' '), 60)
+    let [packname, ...authorArr] = (timeRange?.cleanText || args.join(' ')).split('|')
+    packname = (packname && packname.trim()) || global.stickpack || 'Avelia Pack'
+    let author = authorArr.join('|').trim() || global.stickauth || 'Avelia'
     let sent = 0
 
     // 1. Unduh seluruh media terlebih dahulu sebelum pesan dihapus agar buffer aman
     const downloadedMedia = []
+    let pendingTrimSession = null
+
     for (const media of mediaList) {
-      if (/video/g.test(media.mime) && media.seconds > 10) continue
+      const isVid = /video/g.test(media.mime)
+      let seconds = media.seconds || 0
       const img = await media.download?.()
-      if (img) downloadedMedia.push({ img, mime: media.mime })
+      if (!img) continue
+
+      if (isVid && !seconds) {
+        seconds = await getVideoDuration(img)
+      }
+
+      if (isVid && timeRange) {
+        try {
+          const directStiker = await directVideoToSticker(img, {
+            startSec: timeRange.start,
+            durationSec: timeRange.duration,
+            packname,
+            author
+          })
+          downloadedMedia.push({ img: directStiker, mime: 'image/webp', isPrebuiltSticker: true })
+        } catch (eTrim) {
+          console.error('[STICKER TRIM ERROR]', eTrim)
+          downloadedMedia.push({ img, mime: media.mime })
+        }
+      } else if (isVid && seconds > 10) {
+        pendingTrimSession = {
+          buffer: img,
+          type: 'sticker',
+          chat: m.chat,
+          seconds,
+          maxDuration: 60,
+          packname,
+          author
+        }
+      } else {
+        downloadedMedia.push({ img, mime: media.mime })
+      }
+    }
+
+    if (pendingTrimSession && !downloadedMedia.length) {
+      conn.videoTrimSession = conn.videoTrimSession || {}
+      if (conn.videoTrimSession[m.sender]?.timeout) {
+        clearTimeout(conn.videoTrimSession[m.sender].timeout)
+      }
+      conn.videoTrimSession[m.sender] = {
+        ...pendingTrimSession,
+        timeout: setTimeout(() => {
+          delete conn.videoTrimSession[m.sender]
+        }, 120000).unref()
+      }
+      await react('✂️')
+      return m.reply(formatTrimPrompt(pendingTrimSession.seconds, 60, command))
     }
 
     if (!downloadedMedia.length) {
@@ -207,10 +258,16 @@ let handler = async (m, { conn, args, usedPrefix, command }) => {
   }
 }
 
-handler.help = ['sticker [packname|author]']
+handler.help = ['sticker [packname|author]', 'sticker <start> <end>']
 handler.tags = ['sticker']
 handler.command = /^s(tic?ker)?(gif)?$/i
 handler.register = false
+
+handler.desc = 'Membuat stiker WhatsApp dari gambar, foto, atau video singkat.'
+handler.tutorial = [
+  '.s (balas foto/video)',
+  'Kirim foto atau video pendek (maks 10 detik) dengan caption .s atau balas media tersebut'
+]
 
 export default handler
 
@@ -254,7 +311,7 @@ async function sendStickerPack(conn, m, downloadedMedia, packname, author, targe
 
   for (let i = 0; i < downloadedMedia.length; i++) {
     const item = downloadedMedia[i]
-    const stiker = await createStickerFromMedia(item.img, item.mime, packname, author)
+    const stiker = item.isPrebuiltSticker ? item.img : await createStickerFromMedia(item.img, item.mime, packname, author)
     if (!stiker) continue
 
     const isAnimated = /video/g.test(item.mime) || isWebpAnimated(stiker)
@@ -391,15 +448,17 @@ async function sendStickerPack(conn, m, downloadedMedia, packname, author, targe
 async function sendIndividualStickers(conn, m, downloadedMedia, packname, author, targetJid, cleanTargetJid, userTag) {
   let sent = 0
   for (const item of downloadedMedia) {
-    const stiker = await createStickerFromMedia(item.img, item.mime, packname, author)
+    const stiker = item.isPrebuiltSticker ? item.img : await createStickerFromMedia(item.img, item.mime, packname, author)
     if (!stiker) continue
+
+    const isAnim = /video/g.test(item.mime) || (Buffer.isBuffer(stiker) && stiker.includes('ANIM'))
 
     if (m.isGroup) {
       const stickerSpectatorText = `> 🔒 _[Stiker Terkunci - Khusus @${userTag}]_`
       const mentions = cleanTargetJid.endsWith('@s.whatsapp.net') ? [cleanTargetJid] : []
 
       try {
-        const playerMessage = await generateWAMessageContent({ sticker: stiker }, { upload: conn.waUploadToServer })
+        const playerMessage = await generateWAMessageContent({ sticker: stiker, isAnimated: isAnim }, { upload: conn.waUploadToServer })
         await sendDualGroupMessage(conn, m.chat, targetJid, playerMessage, stickerSpectatorText, {
           contextInfo: { mentionedJid: mentions }
         })
@@ -407,13 +466,13 @@ async function sendIndividualStickers(conn, m, downloadedMedia, packname, author
         console.warn('[DUAL STIKER ERROR, FALLBACK]:', errDual?.message)
         await conn.sendMessage(m.chat, { text: stickerSpectatorText, mentions }).catch(() => {})
         try {
-          await conn.sendFile(targetJid, stiker, 'sticker.webp', '', null)
+          await conn.sendMessage(targetJid, { sticker: stiker, isAnimated: isAnim })
         } catch {
-          await conn.sendFile(m.chat, stiker, 'sticker.webp', '', null)
+          await conn.sendMessage(m.chat, { sticker: stiker, isAnimated: isAnim })
         }
       }
     } else {
-      await conn.sendFile(m.chat, stiker, 'sticker.webp', '', m)
+      await conn.sendMessage(m.chat, { sticker: stiker, isAnimated: isAnim }, { quoted: m })
     }
     sent++
   }
@@ -516,17 +575,31 @@ function toStickerMedia(conn, message) {
   }
 }
 
-async function createStickerFromMedia(img, mime, packname, author) {
+export async function createStickerFromMedia(img, mime, packname, author) {
   if (/video/g.test(mime)) {
     let stiker = false
     try {
-      stiker = await sticker(img, false, global.stickpack, global.stickauth)
+      // Direct 1-Pass video to sticker dengan auto-detect crop batas hitam & proteksi ukuran < 850 KB
+      stiker = await directVideoToSticker(img, {
+        startSec: 0,
+        durationSec: 6,
+        packname: packname || global.stickpack,
+        author: author || global.stickauth
+      })
     } catch (e) {
-      console.error(e)
-    } finally {
-      if (!stiker) {
+      console.warn('[createStickerFromMedia directVideoToSticker failed, fallback to sticker()]:', e?.message || e)
+      try {
+        stiker = await sticker(img, false, packname || global.stickpack, author || global.stickauth)
+      } catch (e2) {
+        console.error(e2)
+      }
+    }
+    if (!stiker) {
+      try {
         let out = await uploadFile(img)
-        stiker = await sticker(false, out, global.stickpack, global.stickauth)
+        stiker = await sticker(false, out, packname || global.stickpack, author || global.stickauth)
+      } catch (e3) {
+        console.error(e3)
       }
     }
     return stiker
@@ -548,13 +621,22 @@ async function createStickerFromMedia(img, mime, packname, author) {
 
 // function bikin stiker manual
 async function createSticker(img, url, packName, authorName, quality = 70) {
+  let input = img || url
+  if (Buffer.isBuffer(img)) {
+    try {
+      // Auto-trim batas gelap (black borders / letterbox) pada gambar statis
+      input = await sharp(img).trim({ threshold: 25 }).toBuffer()
+    } catch {
+      input = img
+    }
+  }
   let stickerMetadata = {
     type: 'full',
     pack: packName,
     author: authorName,
     quality
   }
-  return (new Sticker(img ? img : url, stickerMetadata)).toBuffer()
+  return (new Sticker(input, stickerMetadata)).toBuffer()
 }
 
 /**

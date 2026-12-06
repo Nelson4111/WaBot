@@ -16,6 +16,7 @@ import { AUCTION_ITEMS } from '../../lib/rpg-auctionData.js'
 import { finishAuctionNow } from './rpg-auction.js'
 import { BANK_SPECIAL_ITEMS } from '../../lib/rpg-bankData.js'
 import { RPG_CONFIRMATION_TTL } from '../../lib/rpgConfirmation.js'
+import { resolveRpgMedia } from '../../lib/rpgMedia.js'
 import {
   getHomeLevel,
   HOME_MAX_UPGRADES,
@@ -44,6 +45,7 @@ import { JOBS, JOB_MAX_APPLIED, getJobByIdentifier, getJobTitleByPoints } from '
 import { sendRpgButtons } from '../../lib/rpgActionButtons.js'
 import { ensureFishDetails, isTrashFish, removeFishRecords, setFishRecordSize } from '../../lib/rpg-fishSizes.js'
 import { normalizeRpgMaintenanceData, previewRpgMaintenanceNormalization } from '../../lib/rpgMaintenanceNormalizer.js'
+import { returnAllShelterResidents } from '../../lib/rpgShelter.js'
 import { resolveRpgPanelTarget } from '../../lib/rpgPanelTarget.js'
 import { GAME_CATEGORIES, ROLE_DATA, normalizeGameCategory } from '../../lib/werewolfData.js'
 
@@ -246,6 +248,24 @@ let handler = async (m, {
   const responseChat = m.chat
 
   const sendPanelResponse = async (content, options = {}) => {
+    if (content.image) {
+      return sendRpgButtons(conn, {
+        chat: responseChat,
+        message: sourceMessage,
+        quoted: sourceMessage,
+        title: '📊 RPG PANEL',
+        subtitle: 'Akses cepat ke fitur RPG',
+        text: content.caption || content.text || '',
+        footer: 'AVELIA • RPG PANEL',
+        image: content.image,
+        buttons: [
+          ['🧭 Menu RPG', `${usedPrefix}rpg`],
+          ['🎒 Buka Tas', `${usedPrefix}inv`]
+        ],
+        mentions: content.mentions || options.mentions || [],
+        contextInfo: content.contextInfo || options.contextInfo
+      })
+    }
     return conn.sendMessage(responseChat, content, { quoted: sourceMessage, ...options })
   }
 
@@ -636,7 +656,7 @@ let handler = async (m, {
       normalizeRpgPanelCategory(title) === requestedCategory
     )
   const panelMutationActions = new Set([
-    'afk', 'forceafk', 'setafk', 'resetlevel', 'resetpokemon', 'resetpokemonlevel',
+    'afk', 'forceafk', 'setafk', 'setinvlevel', 'resetlevel', 'resetpokemon', 'resetpokemonlevel',
     'resetghost', 'resetghostlevel', 'clearmoneykey', 'setlottery', 'lotteryset',
     'autolevelup', 'setautolevelup', 'notiflevel', 'setnotiflevel', 'setlevelnotif', 'groupnotiflevel',
     'setgroupnotiflevel', 'firejob', 'applyjob', 'setjob', 'setevx', 'delevx',
@@ -671,7 +691,7 @@ let handler = async (m, {
     'asuhanak', 'kembalianak', 'resetnamaanak', 'addanak', 'delanak', 'setanak',
     'setcsm', 'addcsm', 'delcsm', 'setcontract', 'delcontract', 'resetcsm', 'giveending',
     'setgrstat', 'addgrstat', 'delgrstat', 'addgrhistory', 'delgrhistory', 'setgrhistory',
-    'forcegrjoin', 'forcegamejoin'
+    'forcegrjoin', 'forcegamejoin', 'kembalishelter'
   ])
   if (!isPanelReadOnlyAction && !panelMutationActions.has(aksi)) {
     return m.reply(
@@ -679,7 +699,8 @@ let handler = async (m, {
       `> ↳ Ketik *${usedPrefix}rp* untuk melihat kategori dan command yang benar.`
     )
   }
-  if (!isPanelReadOnlyAction && !remaining.length && !['endauction', 'finishauction'].includes(aksi)) {
+  if (!isPanelReadOnlyAction && !remaining.length &&
+      !['endauction', 'finishauction', 'kembalishelter'].includes(aksi)) {
     const examples = {
       setmoney: 'setmoney @tag/reply <nominal>',
       addmoney: 'addmoney @tag/reply <nominal>',
@@ -690,6 +711,7 @@ let handler = async (m, {
       setevxstat: 'setevxstat @tag <stat> <nilai>',
       applyjob: 'applyjob @tag <nomor/nama job>',
       setjob: 'setjob @tag <nama pekerjaan>',
+      setinvlevel: 'setinvlevel [@tag/reply] <level>',
       setcrime: 'setcrime @tag <jenis> <jumlah>',
       setpenjaraprogress: 'setpenjaraprogress @tag <routine> <talk>',
       setlottery: 'setlottery <jumlah hadiah>',
@@ -977,12 +999,21 @@ let handler = async (m, {
   const targetlessPanelActions = new Set([
     'setlottery', 'lotteryset', 'autolevelup', 'setautolevelup', 'notiflevel',
     'setnotiflevel', 'setlevelnotif', 'groupnotiflevel', 'setgroupnotiflevel',
-    'endauction', 'finishauction', 'clearmoneykey'
+    'endauction', 'finishauction', 'clearmoneykey', 'kembalishelter'
   ])
   const allAccountActions = ['heal', 'resetlevel', 'resetpokemon', 'resetghost']
   const isAllAccountAction = allAccountActions.includes(aksi) &&
     remaining.some(arg => arg.toLowerCase() === 'all')
-  const targetResolution = resolveRpgPanelTarget(remaining, sourceMessage, conn, global.db.data.users)
+  const panelTargetResolution = resolveRpgPanelTarget(remaining, sourceMessage, conn, global.db.data.users)
+  const targetResolution = aksi === 'setinvlevel' &&
+    !sourceMessage.mentionedJid?.length &&
+    !sourceMessage.quoted?.sender &&
+    !remaining.some(arg => /^@me$/i.test(arg))
+    ? {
+        target: resolveRpgPanelTarget(['@me'], sourceMessage, conn, wdb.users).target,
+        consumedIndexes: []
+      }
+    : panelTargetResolution
   const remainingWithoutTarget = remaining.filter((_, index) =>
     !targetResolution.consumedIndexes.includes(index)
   )
@@ -1004,6 +1035,11 @@ let handler = async (m, {
       `> ↳ Bisa juga pakai nomor WhatsApp, tanpa harus satu grup.`
     )
   }
+  if (aksi === 'setinvlevel' && !wdb.users[targetResolution.target]?.rpg) {
+    return m.reply(`❌ @${targetResolution.target.split('@')[0]} belum memiliki akun RPG.`, null, {
+      mentions: [targetResolution.target]
+    })
+  }
 
   const argumentRequirements = {
     setbot: { count: 2, format: 'setbot @tag <level|xp|limit> <nilai>' },
@@ -1012,6 +1048,7 @@ let handler = async (m, {
     sethome: { count: 2, format: 'sethome @tag <field> <nilai>' },
     setevx: { count: 2, format: 'setevx @tag <tipe> <nama SC Core>' },
     setevxstat: { count: 2, format: 'setevxstat @tag <rank|level|resonance|statpoints|explores> <nilai>' },
+    setinvlevel: { count: 1, format: 'setinvlevel [@tag/reply] <level>' },
     setcrime: { count: 2, format: 'setcrime @tag <jenis> <jumlah>' },
     setcriminal: { count: 2, format: 'setcrime @tag <jenis> <jumlah>' },
     setjeniskriminal: { count: 2, format: 'setcrime @tag <jenis> <jumlah>' },
@@ -1038,7 +1075,7 @@ let handler = async (m, {
   }
 
   const numericPanelActions = new Set([
-    'setstellarcredit', 'setmaxhp', 'setuserlevel', 'setbotlevel', 'setexp',
+    'setinvlevel', 'setstellarcredit', 'setmaxhp', 'setuserlevel', 'setbotlevel', 'setexp',
     'setbotxp', 'setbotlimit', 'setlevel', 'setdarah', 'setdiamond', 'setiron',
     'setgold', 'setstone', 'setwood', 'setarmor', 'setsword', 'setpickaxe',
     'setfishingrod', 'addstellarcredit', 'addlevel', 'adduserlevel', 'addexp',
@@ -1058,6 +1095,9 @@ let handler = async (m, {
         `❌ Format: *${usedPrefix}rp ${aksi} @tag <jumlah>*\n` +
         `> ↳ Contoh: *${usedPrefix}rp ${aksi} @tag 10* (bisa juga reply atau nomor WhatsApp).`
       )
+    }
+    if (aksi === 'setinvlevel' && !Number.isSafeInteger(Number(value))) {
+      return m.reply('❌ Level kapasitas inventory harus berupa bilangan bulat yang aman.')
     }
   }
 
@@ -1103,6 +1143,25 @@ let handler = async (m, {
     )
   }
 
+  if (aksi === 'kembalishelter') {
+    if (remaining.length) {
+      return m.reply(`Format: *${usedPrefix}rpgpanel kembalishelter*`)
+    }
+    const restored = returnAllShelterResidents(wdb, now)
+    if (!restored.children && !restored.pets && !restored.livestock) {
+      return m.reply('ℹ️ Tidak ada anak, pet, atau ternak di shelter yang perlu dikembalikan.')
+    }
+    await global.db.write()
+    return m.reply(
+      `✅ *PENGHUNI SHELTER DIKEMBALIKAN KE PEMILIK*\n\n` +
+      `> Pemilik terdampak: *${restored.owners}*\n` +
+      `> Anak: *${restored.children}*\n` +
+      `> Pet: *${restored.pets}*\n` +
+      `> Ternak: *${restored.livestock} ekor*\n\n` +
+      `Semua penghuni dikembalikan ke akun asal masing-masing tanpa biaya.`
+    )
+  }
+
  let panelText = (
   `╭─❏「 👑 RPG PANEL OWNER 」❏\n` +
   `│ 👑 *FITUR ADMIN RPG AVELIA*\n` +
@@ -1112,6 +1171,7 @@ let handler = async (m, {
 
   `📊 *GLOBAL*\n` +
   `> ↳ *${usedPrefix}rp maintenance normalize* / *${usedPrefix}rpgpanel maintenance normalize* - Pratinjau dan normalisasi RPG selama maintenance\n` +
+  `> ↳ *${usedPrefix}rpgpanel kembalishelter* - Kembalikan penghuni shelter semua akun ke pemilik masing-masing\n` +
   `> ↳ *${usedPrefix}rpgpanel rpgstat* - Ringkasan statistik seluruh RPG\n` +
   `> ↳ *${usedPrefix}rpgpanel setlottery <hadiah>*\n` +
   `> ↳ *${usedPrefix}rpgpanel setautolevelup <level>*\n` +
@@ -1136,6 +1196,7 @@ let handler = async (m, {
   `> ↳ *${usedPrefix}rpgpanel firejob @tag [nomor/nama job]* - Pecat user dari pekerjaan\n` +
   `> ↳ *${usedPrefix}rpgpanel applyjob @tag <nomor/nama job>* - Lamar/angkat user ke pekerjaan tertentu\n` +
   `> ↳ *${usedPrefix}rpgpanel setuserlevel @tag <lvl>*\n` +
+  `> ↳ *${usedPrefix}rpgpanel setinvlevel [@tag/reply] <level>* - Tanpa target, level kapasitas akun sendiri\n` +
   `> ↳ *${usedPrefix}rpgpanel difficulty @tag <mode>*\n` +
   `> ↳ *${usedPrefix}rpgpanel setcasinoprogress @tag <jml>*\n` +
   `> ↳ *${usedPrefix}rpgpanel setrhprogress @tag <jml>*\n` +
@@ -1149,7 +1210,7 @@ let handler = async (m, {
   `> ↳ Contoh kurang: *${usedPrefix}rpgpanel delcasinoprofit @tag 500K*\n` +
   `> ↳ *${usedPrefix}rpgpanel cshistoryrefund @tag <nomor-riwayat>* - Kembalikan uang/profit dari ronde rugi di .cs history\n` +
   `> ↳ *${usedPrefix}rpgpanel set/add/delgrstat @tag <score|antagonist|protagonist|neutral> <jumlah>*\n` +
-  `> ↳ *${usedPrefix}rpgpanel forcegrjoin @tag [JID-grup]* - Paksa user bergabung ke room Game Roles yang masih terbuka\n` +
+  `> ↳ *${usedPrefix}rpgpanel forcegrjoin @tag1 @tag2 ... [JID-grup]* - Paksa beberapa user bergabung ke room Game Roles yang masih terbuka\n` +
   `> ↳ *${usedPrefix}rpgpanel addgrhistory @tag <kategori> <role> <win|loss> <pemain> <skor>*\n` +
   `> ↳ *${usedPrefix}rpgpanel setgrhistory @tag <nomor> <category|role|result|players|score> <nilai>* / *delgrhistory @tag <nomor>*\n` +
   `> ↳ *${usedPrefix}rpgpanel setbot @tag <level|xp|limit> <nilai>*\n` +
@@ -1312,6 +1373,7 @@ let handler = async (m, {
   `> ↳ Contoh hapus akun salah transfer: *${usedPrefix}rpgpanel clearmoneykey @*\n` +
   `> ↳ *${usedPrefix}rpgpanel resetdiamond @tag*\n` +
   `> ↳ *${usedPrefix}rpgpanel resetcd @tag/reply* - Pilih satu cooldown untuk direset\n` +
+  `> ↳ *${usedPrefix}rpgpanel resetcd @tag/reply daily* - Reset klaim daily agar bisa diklaim ulang hari ini\n` +
   `> ↳ *${usedPrefix}rpgpanel setpenjaraprogress @tag <routine> <talk>*\n\n` +
 
   `─━━━━━━━━━━━━━━─\n\n` +
@@ -1510,8 +1572,9 @@ let handler = async (m, {
     if (topYoutuber.length === 0) return m.reply('Belum ada YouTuber')
     let caption = `*───「 TOP YOUTUBER 」───*\n\n`
     topYoutuber.slice(0, 10).forEach((u, i) => { caption += `${i + 1}. ${u.name}\n *Subs*: ${u.subs.toLocaleString()}\n\n` })
-    return sendPanelResponse({ 
-      image: { url: 'https://c.termai.cc/i174/Uwc' }, 
+    const topYoutubeImage = resolveRpgMedia('https://c.termai.cc/i174/Uwc')
+    return sendPanelResponse({
+      image: Buffer.isBuffer(topYoutubeImage) ? topYoutubeImage : { url: topYoutubeImage },
       caption: caption.trim() 
     })
   }
@@ -1666,68 +1729,88 @@ let handler = async (m, {
   // ========== EDIT USER HARUS ADA TARGET ==========
   if (!who) return m.reply('❌ Tag / reply / masukkan nomor target dulu untuk edit user!')
   if (['forcegrjoin', 'forcegamejoin'].includes(aksi)) {
-    const roomId = remaining[0] || responseChat
+    const mentionedUsers = [...new Set((sourceMessage.mentionedJid || []).map(mentionedJid =>
+      resolveRpgPanelTarget([], { ...sourceMessage, mentionedJid: [mentionedJid] }, conn, wdb.users).target
+    ).filter(Boolean))]
+    const targets = mentionedUsers.length
+      ? mentionedUsers
+      : [who]
+    const roomId = remaining.find(argument => argument.endsWith('@g.us')) || responseChat
     const room = conn.werewolf?.[roomId]
     if (!roomId.endsWith('@g.us')) {
-      return m.reply(`❌ Room harus berupa JID grup. Format: *${usedPrefix}rpgpanel forcegrjoin @tag [JID-grup]*`)
+      return m.reply(`❌ Room harus berupa JID grup. Format: *${usedPrefix}rpgpanel forcegrjoin @tag1 @tag2 [JID-grup]*`)
     }
     if (!room || !Array.isArray(room.player)) {
       return m.reply(`❌ Room Game Roles tidak ditemukan di grup tersebut: *${roomId}*.`)
     }
     if (room.status) return m.reply('❌ Pemain hanya dapat dipaksa join sebelum permainan dimulai.')
-    if (room.player.filter(player => !player.isDummy).length >= 15) {
-      return m.reply('❌ Room sudah mencapai kapasitas maksimal 15 pemain.')
-    }
-    if (room.player.some(player => player.id === who)) {
-      return m.reply(`❌ @${who.split('@')[0]} sudah bergabung di room ini.`, null, { mentions: [who] })
-    }
-    const otherRoom = Object.entries(conn.werewolf || {}).find(([id, game]) =>
-      id !== roomId && game?.player?.some(player => player.id === who)
-    )
-    if (otherRoom) {
-      return m.reply(`❌ @${who.split('@')[0]} sudah terdaftar di room lain.`, null, { mentions: [who] })
-    }
-    if (remaining.length > 1) {
-      return m.reply(`❌ Format: *${usedPrefix}rpgpanel forcegrjoin @tag [JID-grup]*`)
-    }
-
     const wager = Number(room.wager) || 0
-    if (wager > 0) {
-      if (compareRpgMoney(wdb.money[who], wager) < 0) {
-        return m.reply(`❌ Saldo @${who.split('@')[0]} tidak cukup untuk escrow taruhan Rp ${wager.toLocaleString('id-ID')}.`, null, { mentions: [who] })
+    const joined = []
+    const skipped = []
+    let remainingCapacity = Math.max(0, 15 - room.player.filter(player => !player.isDummy).length)
+    for (const target of targets) {
+      if (room.player.some(player => player.id === target)) {
+        skipped.push({ target, reason: 'sudah di room ini' })
+        continue
       }
-      wdb.money[who] = subtractRpgMoney(wdb.money[who], wager)
-      room.wagerPlayers ||= []
-      room.wagerPlayers.push(who)
-      await saveDB(wdb)
+      const otherRoom = Object.entries(conn.werewolf || {}).find(([id, game]) =>
+        id !== roomId && game?.player?.some(player => player.id === target)
+      )
+      if (otherRoom) {
+        skipped.push({ target, reason: 'sudah di room lain' })
+        continue
+      }
+      if (remainingCapacity <= 0) {
+        skipped.push({ target, reason: 'room penuh' })
+        continue
+      }
+      if (wager > 0 && compareRpgMoney(wdb.money[target], wager) < 0) {
+        skipped.push({ target, reason: 'saldo taruhan tidak cukup' })
+        continue
+      }
+
+      if (wager > 0) {
+        wdb.money[target] = subtractRpgMoney(wdb.money[target], wager)
+        room.wagerPlayers ||= []
+        room.wagerPlayers.push(target)
+      }
+      room.player.push({
+        id: target,
+        number: room.player.length + 1,
+        sesi: roomId,
+        status: false,
+        role: room.category === 'custom' ? room.customRoles?.[target] || false : false,
+        effect: [],
+        vote: 0,
+        isdead: false,
+        isvote: false,
+        isDummy: false,
+        displayName: conn.getName(target) || `@${target.split('@')[0]}`
+      })
+      joined.push(target)
+      remainingCapacity--
     }
 
-    room.player.push({
-      id: who,
-      number: room.player.length + 1,
-      sesi: roomId,
-      status: false,
-      role: false,
-      effect: [],
-      vote: 0,
-      isdead: false,
-      isvote: false,
-      isDummy: false,
-      displayName: conn.getName(who) || `@${who.split('@')[0]}`
-    })
+    if (!joined.length) {
+      return m.reply(`❌ Tidak ada pemain yang dapat ditambahkan.\n${skipped.map(({ target, reason }) => `> @${target.split('@')[0]}: ${reason}`).join('\n')}`, null, {
+        mentions: skipped.map(({ target }) => target)
+      })
+    }
+
     room.player.forEach((player, index) => {
       player.number = index + 1
     })
+    if (wager > 0) await saveDB(wdb)
+    const gameName = normalizeGameCategory(room.category)?.name || room.category || 'Game Roles'
     await conn.sendMessage(roomId, {
-      text: `🎭 @${who.split('@')[0]} ditambahkan oleh RPG Panel ke room ${normalizeGameCategory(room.category)?.name || room.category || 'Game Roles'}.${wager > 0 ? ` Taruhan Rp ${wager.toLocaleString('id-ID')} sudah ditahan.` : ''}`,
-      mentions: [who]
+      text: `🎭 ${joined.map(target => `@${target.split('@')[0]}`).join(', ')} ditambahkan oleh RPG Panel ke room ${gameName}.${wager > 0 ? ` Taruhan Rp ${wager.toLocaleString('id-ID')} per pemain sudah ditahan.` : ''}`,
+      mentions: joined
     })
-    return m.reply(
-      `✅ @${who.split('@')[0]} dipaksa bergabung ke room ${normalizeGameCategory(room.category)?.name || room.category || 'Game Roles'}.\n` +
-      (wager > 0 ? `💰 Taruhan Rp ${wager.toLocaleString('id-ID')} sudah ditahan dari saldo.` : '💰 Room ini tanpa taruhan.'),
-      null,
-      { mentions: [who] }
-    )
+    return m.reply([
+      `✅ ${joined.map(target => `@${target.split('@')[0]}`).join(', ')} dipaksa bergabung ke room ${gameName}.`,
+      wager > 0 ? `💰 Taruhan Rp ${wager.toLocaleString('id-ID')} per pemain sudah ditahan dari saldo.` : '💰 Room ini tanpa taruhan.',
+      ...skipped.map(({ target, reason }) => `⚠️ @${target.split('@')[0]}: ${reason}`)
+    ].join('\n'), null, { mentions: [...joined, ...skipped.map(({ target }) => target)] })
   }
   if (['resetguard', 'resetavelia', 'resetaveliaguard'].includes(aksi) && !wdb.users[who]?.rpg) {
     return m.reply(`❌ @${who.split('@')[0]} belum memiliki akun RPG.`, null, { mentions: [who] })
@@ -1748,6 +1831,22 @@ let handler = async (m, {
     syncUserLimit({ ...account, rpg: user, limitHistory: [...(account.limitHistory || [])] })
   } else {
     syncUserLimit(account)
+  }
+
+  if (aksi === 'setinvlevel') {
+    const level = Number(remainingWithoutTarget[0])
+    if (!Number.isSafeInteger(level) || level < 0) {
+      return m.reply(`❌ Level kapasitas harus bilangan bulat 0 atau lebih.\nContoh: *${usedPrefix}rpgpanel setinvlevel 3*`)
+    }
+
+    user.inventoryLevel = level
+    await saveDB(wdb)
+    return m.reply(
+      `✅ Level kapasitas inventory @${who.split('@')[0]} diatur ke *${level}*.\n` +
+      `📦 Kapasitas baru: *${(100 + level * 50).toLocaleString()} slot* untuk setiap penyimpanan.`,
+      null,
+      { mentions: [who] }
+    )
   }
 
   if (['setgrstat', 'addgrstat', 'delgrstat'].includes(aksi)) {
@@ -3076,9 +3175,11 @@ if(!who) return m.reply('❌ Tag target dulu untuk cek inv')
   if (['resetguard', 'resetavelia', 'resetaveliaguard'].includes(aksi)) {
     const hadUsedProtection = user.casinoBlackoutProtectionWeek !== undefined
     delete user.casinoBlackoutProtectionWeek
+    const hadUsedClaims = Number(user.casinoGuardClaims?.count) > 0
+    delete user.casinoGuardClaims
     saveDB(wdb)
     return m.reply(
-      `🛡️ Kuota klaim Proteksi Avelia Guard @${who.split('@')[0]} ${hadUsedProtection ? 'berhasil direset' : 'sudah tersedia'}.\n` +
+      `🛡️ Kuota klaim Avelia Guard @${who.split('@')[0]} ${hadUsedProtection || hadUsedClaims ? 'berhasil direset' : 'sudah tersedia'}.\n` +
       `> Target tetap harus Premium dan memiliki kerugian blackout yang belum dipulihkan untuk mengklaimnya.`,
       null,
       { mentions: [who] }
@@ -3236,6 +3337,10 @@ if(!who) return m.reply('❌ Tag target dulu untuk cek inv')
     account.dailySavedAt = previousDayMs
     delete user.dailyBrokenStreak
     delete account.dailyBrokenStreak
+    delete user.dailyRestreakOfferDate
+    delete account.dailyRestreakOfferDate
+    delete user.dailyRestreakCost
+    delete account.dailyRestreakCost
     delete user.dailyRestreakDate
     delete account.dailyRestreakDate
     saveDB(wdb)
@@ -3251,6 +3356,10 @@ if(!who) return m.reply('❌ Tag target dulu untuk cek inv')
     account.dailyStreak = newStreak
     delete user.dailyBrokenStreak
     delete account.dailyBrokenStreak
+    delete user.dailyRestreakOfferDate
+    delete account.dailyRestreakOfferDate
+    delete user.dailyRestreakCost
+    delete account.dailyRestreakCost
     delete user.dailyRestreakDate
     delete account.dailyRestreakDate
     saveDB(wdb)

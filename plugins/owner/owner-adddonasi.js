@@ -172,7 +172,7 @@ let handler = async (m, { conn, text, usedPrefix, command }) => {
     teks += `👤 Donatur: @${primaryJid.split('@')[0]}\n`
     teks += `💰 Nominal ${isSet ? 'Set' : 'Tambahan'}: *Rp ${amount.toLocaleString('id-ID')}*\n`
     teks += `📊 Total Donasi User: *Rp ${users[primaryJid].totalDonasi.toLocaleString('id-ID')}*\n`
-    teks += `👑 Premium: *Permanen aktif* (donasi seikhlasnya, tanpa minimum)\n`
+    teks += `👑 Premium: *Permanen aktif*\n`
     teks += `🌐 Total Donasi Global Bot: *Rp ${(settings.totalDonasi || 0).toLocaleString('id-ID')}*`
 
     conn.sendMessage(m.chat, { text: teks, mentions: [primaryJid] }, { quoted: m })
@@ -182,5 +182,11 @@ handler.help = ['adddonasi', 'setdonasi', 'hapusdonasi', 'resetdonasi']
 handler.tags = ['owner']
 handler.command = /^(adddonasi|tambahdonasi|setdonasi|deldonasi|hapusdonasi|deletedonasi|rmdonasi|resetdonasi|cleardonasi)$/i
 handler.owner = false
+
+handler.desc = 'Perintah khusus Owner bot untuk mengelola dan mengatur adddonasi.'
+handler.tutorial = [
+  '.adddonasi',
+  'Hanya dapat dijalankan oleh Owner bot'
+]
 
 export default handler
