@@ -3,6 +3,7 @@ import path from 'path'
 
 const messagesPath = path.resolve('./node_modules/@whiskeysockets/baileys/lib/Utils/messages.js')
 const messagesMediaPath = path.resolve('./node_modules/@whiskeysockets/baileys/lib/Utils/messages-media.js')
+const messagesRecvPath = path.resolve('./node_modules/@whiskeysockets/baileys/lib/Socket/messages-recv.js')
 
 function patchBaileys() {
     let patched = false
@@ -276,8 +277,33 @@ export async function getAudioWaveform(buffer, logger) {
         }
     }
 
+    // 4. Patch messages-recv.js to prevent forced Signal session churn on retries when message is not in cache
+    if (fs.existsSync(messagesRecvPath)) {
+        let recvContent = fs.readFileSync(messagesRecvPath, 'utf8')
+        const marker = 'skipping forced session reset'
+        const targetRegex = /const sendToAll = !jidDecode\(participant\)\?\.device;\r?\n(\s*)await assertSessions\(\[participant\], true\);/
+        if (!recvContent.includes(marker) && targetRegex.test(recvContent)) {
+            recvContent = recvContent.replace(targetRegex, (_match, indent) => {
+                return [
+                    `if (!msgs.some(Boolean)) {`,
+                    `${indent}    for (const id of ids) {`,
+                    `${indent}        updateSendMessageAgainCount(id, participant);`,
+                    `${indent}    }`,
+                    `${indent}    logger.debug({ jid: remoteJid, ids, participant }, 'recv retry request, but no messages available; skipping forced session reset');`,
+                    `${indent}    return;`,
+                    `${indent}}`,
+                    `${indent}const sendToAll = !jidDecode(participant)?.device;`,
+                    `${indent}await assertSessions([participant], true);`
+                ].join('\n')
+            })
+            fs.writeFileSync(messagesRecvPath, recvContent, 'utf8')
+            console.log('[Baileys Patch] ✅ Patched messages-recv.js to prevent Signal session churn on missing retry messages')
+            patched = true
+        }
+    }
+
     if (!patched) {
-        console.log('[Baileys Patch] ℹ️ Baileys is already up to date with waveform patches.')
+        console.log('[Baileys Patch] ℹ️ Baileys is already up to date with all patches.')
     }
 }
 

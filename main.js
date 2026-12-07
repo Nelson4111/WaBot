@@ -4,14 +4,29 @@ process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '1';
 // Filter spam log internal libsignal agar terminal tetap bersih
 const _origConsoleLog = console.log;
 const _origConsoleInfo = console.info;
+const _origConsoleWarn = console.warn;
 const _origConsoleError = console.error;
+const _libsignalNoisePrefixes = [
+    'Closing session:',
+    'Opening session:',
+    'Removing old closed session:',
+    'Migrating session to:'
+];
+const _libsignalWarnNoise = [
+    'Session already closed',
+    'Closing open session in favor of incoming prekey bundle'
+];
 console.log = function (...args) {
-    if (typeof args[0] === 'string' && (args[0].startsWith('Closing session:') || args[0].startsWith('Opening session:'))) return;
+    if (typeof args[0] === 'string' && _libsignalNoisePrefixes.some(p => args[0].startsWith(p))) return;
     _origConsoleLog.apply(console, args);
 };
 console.info = function (...args) {
-    if (typeof args[0] === 'string' && (args[0].includes('Closing session:') || args[0].includes('Opening session:'))) return;
+    if (typeof args[0] === 'string' && _libsignalNoisePrefixes.some(p => args[0].includes(p))) return;
     _origConsoleInfo.apply(console, args);
+};
+console.warn = function (...args) {
+    if (typeof args[0] === 'string' && _libsignalWarnNoise.some(p => args[0].includes(p))) return;
+    _origConsoleWarn.apply(console, args);
 };
 console.error = function (...args) {
     const errText = args.map(a => typeof a === 'string' ? a : (a?.message || a?.stack || '')).join(' ');
@@ -566,7 +581,7 @@ const connectionOptions = {
   connectTimeoutMs: 60000,
   defaultQueryTimeoutMs: 60000,
   retryRequestDelayMs: 250,
-  maxMsgRetryCount: 10,
+  maxMsgRetryCount: 5,
   syncFullHistory: false,
   markOnlineOnConnect: true
 }
