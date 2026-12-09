@@ -649,6 +649,7 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
   cap += `📌 *INFO*\n`
   cap += `> ↳ Klaim berikutnya tersedia besok setelah pukul 00:00 WIB!`
   let birthdayMessage = ''
+  let birthdayMentions = []
   if (birthdayEventActive) {
     const coOwnerNumber = String(global.nomorcoown || '').replace(/\D/g, '')
     const coOwnerName = String(global.namecoown || 'Eza')
@@ -656,19 +657,47 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
     const greetingLink = coOwnerNumber.length >= 8
       ? `https://wa.me/${coOwnerNumber}?text=${encodeURIComponent(greeting)}`
       : 'Kontak co-owner bisa dilihat lewat .owner.'
+    const coOwnerParticipant = m.isGroup
+      ? (groupMetadata?.participants || []).find(participant =>
+        [participant.id, participant.jid, participant.lid, participant.phoneNumber]
+          .filter(Boolean)
+          .some(identifier => {
+            const resolved = global.lids?.[identifier] ||
+              global.db?.data?.lids?.[identifier] ||
+              conn.decodeJid?.(identifier) ||
+              identifier
+            return String(resolved).split('@')[0].split(':')[0].replace(/\D/g, '') === coOwnerNumber
+          })
+      )
+      : null
+    const rawMentionJid = coOwnerParticipant?.id ||
+      coOwnerParticipant?.jid ||
+      coOwnerParticipant?.phoneNumber ||
+      coOwnerParticipant?.lid
+    const resolvedMentionJid = rawMentionJid && (
+      global.lids?.[rawMentionJid] ||
+      global.db?.data?.lids?.[rawMentionJid] ||
+      conn.decodeJid?.(rawMentionJid) ||
+      rawMentionJid
+    )
+    if (coOwnerParticipant && resolvedMentionJid) birthdayMentions = [resolvedMentionJid]
 
     birthdayMessage =
       `╭─❏「 🎂 SPECIAL BIRTHDAY 」❏\n` +
       `│ 🤝 *CO-OWNER BIRTHDAY WEEK!*\n` +
       `╰─━━━━━━━━━━━━━━─\n\n` +
       `> Selamat ulang tahun, Co-owner-ku ${coOwnerName}! Semoga selalu sehat, bahagia, dan sukses bersama Avelia ♡\n\n` +
-      `🎁 *HADIAH SPESIAL*\n` +
+      `🎁 *HADIAH UNTUK SEMUA*\n` +
       `> ✧ Premium gratis selama 1 bulan\n` +
-      `> ✦ Uang tunai Rp9.000.000\n` +
-      `> ❖ User Premium: pilih 900 limit atau request 1 fitur/item\n` +
+      `> ✦ 9.000.000 Avelia Cash\n` +
       `> 🛡 Co-owner Protection aktif selama 7 hari\n\n` +
+      `💎 *BONUS UNTUK USER PREMIUM*\n` +
+      `> Pilih salah satu:\n` +
+      `> ✧ 900 limit atau\n` +
+      `> ✦ Request 1 fitur/item apapun\n\n` +
       `💌 *KIRIM UCAPAN LANGSUNG*\n` +
       `> ${greetingLink}\n\n` +
+      `${coOwnerParticipant ? `💬 *UCAPKAN DI GRUP*\n> Tag co-owner: @${coOwnerNumber}\n\n` : ''}` +
       `> Hadiah tersedia selama minggu event.`
   }
 
@@ -694,11 +723,15 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
       noThumbnail: true,
       reply: fallbackText => m.reply(fallbackText)
     })
-    if (birthdayMessage) await m.reply(birthdayMessage)
+    if (birthdayMessage) {
+      await conn.reply(m.chat, birthdayMessage, m, { mentions: birthdayMentions })
+    }
     return response
   }
   const response = await m.reply(cap)
-  if (birthdayMessage) await m.reply(birthdayMessage)
+  if (birthdayMessage) {
+    await conn.reply(m.chat, birthdayMessage, m, { mentions: birthdayMentions })
+  }
   return response
 }
 
