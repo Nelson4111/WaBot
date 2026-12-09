@@ -11,6 +11,7 @@ import { filterLeaderboardUsers, getLeaderboardUserIdentity } from '../../lib/le
 import { filterRpgPanelUsers, isValidRpgUserId } from '../../lib/rpgLeaderboard.js'
 import { addRpgMoney, compareRpgMoney, formatRpgMoney, multiplyRpgMoney, normalizeRpgMoney, subtractRpgMoney } from '../../lib/rpgMoney.js'
 import { getHasilDisplay, hewanList } from '../../lib/rpg-libternakData.js'
+import { isRpgEventActive } from '../../lib/rpgEvents.js'
 import { bibit } from './rpg-panen.js'
 
 const DAILY_ITEM_QUALITY = {
@@ -492,13 +493,19 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
   }
 
   const currentBalance = normalizeRpgMoney(wdb.money[senderKey] || 0)
+  const birthdayEventActive = isRpgEventActive('coowner_birthday', now)
+  const birthdayMultiplier = birthdayEventActive ? 9 : 1
   const dailyBreakdown = getDailyRewardBreakdown(rpgUser, currentBalance)
-  const {
+  let {
     base: dailyBase,
     difficultyBonus: dailyDifficultyAdjustment,
     abilityBonus: dailyAbilityAdjustment,
     total: dailyReward
   } = dailyBreakdown
+  dailyBase = multiplyRpgMoney(dailyBase, birthdayMultiplier)
+  dailyDifficultyAdjustment = multiplyRpgMoney(dailyDifficultyAdjustment, birthdayMultiplier)
+  dailyAbilityAdjustment = multiplyRpgMoney(dailyAbilityAdjustment, birthdayMultiplier)
+  dailyReward = multiplyRpgMoney(dailyReward, birthdayMultiplier)
   if (user.dailyBrokenStreak && user.dailyRestreakOfferDate === today) {
     getDailyRestreakCost(user, rpgUser, currentBalance, user.dailyBrokenStreak)
   }
@@ -512,25 +519,28 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
   const dailyRankIndex = getDailyStreakRanking(wdb, conn)
     .findIndex(player => player.jid === senderKey)
   const dailyRank = dailyRankIndex >= 0 ? dailyRankIndex + 1 : 0
-  const topStreakBonus = dailyRank >= 1 && dailyRank <= 5
+  let topStreakBonus = dailyRank >= 1 && dailyRank <= 5
     ? multiplyRpgMoney(currentBalance, 0.05)
     : 0
+  topStreakBonus = multiplyRpgMoney(topStreakBonus, birthdayMultiplier)
 
   wdb.money[senderKey] = addRpgMoney(currentBalance, dailyReward)
   if (user.dailyStreak % 7 === 0) {
     const weeklyBase = 250000
     const weeklyDifficultyReward = multiplyRpgMoney(weeklyBase, getDifficultyProfile(rpgUser).income)
-    weekly = scaleDifficultyIncome(rpgUser, weeklyBase)
-    weeklyDifficultyAdjustment = subtractRpgMoney(weeklyDifficultyReward, weeklyBase)
-    weeklyAbilityAdjustment = subtractRpgMoney(weekly, weeklyDifficultyReward)
+    const weeklyUnmodified = scaleDifficultyIncome(rpgUser, weeklyBase)
+    weekly = multiplyRpgMoney(weeklyUnmodified, birthdayMultiplier)
+    weeklyDifficultyAdjustment = multiplyRpgMoney(subtractRpgMoney(weeklyDifficultyReward, weeklyBase), birthdayMultiplier)
+    weeklyAbilityAdjustment = multiplyRpgMoney(subtractRpgMoney(weeklyUnmodified, weeklyDifficultyReward), birthdayMultiplier)
     wdb.money[senderKey] = addRpgMoney(wdb.money[senderKey], weekly)
   }
   if (user.dailyStreak % 30 === 0) {
     const monthlyBase = 1500000
     const monthlyDifficultyReward = multiplyRpgMoney(monthlyBase, getDifficultyProfile(rpgUser).income)
-    monthly = scaleDifficultyIncome(rpgUser, monthlyBase)
-    monthlyDifficultyAdjustment = subtractRpgMoney(monthlyDifficultyReward, monthlyBase)
-    monthlyAbilityAdjustment = subtractRpgMoney(monthly, monthlyDifficultyReward)
+    const monthlyUnmodified = scaleDifficultyIncome(rpgUser, monthlyBase)
+    monthly = multiplyRpgMoney(monthlyUnmodified, birthdayMultiplier)
+    monthlyDifficultyAdjustment = multiplyRpgMoney(subtractRpgMoney(monthlyDifficultyReward, monthlyBase), birthdayMultiplier)
+    monthlyAbilityAdjustment = multiplyRpgMoney(subtractRpgMoney(monthlyUnmodified, monthlyDifficultyReward), birthdayMultiplier)
     wdb.money[senderKey] = addRpgMoney(wdb.money[senderKey], monthly)
   }
   if (compareRpgMoney(topStreakBonus, 0) > 0) {
@@ -583,7 +593,7 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
 
   if (user.dailyStreak % 7 === 0) {
     cap += `\n🏆 *WEEKLY*\n`
-    cap += `> Weekly dasar: ${formatRpgMoney(250000)}\n`
+    cap += `> Weekly dasar: ${formatRpgMoney(multiplyRpgMoney(250000, birthdayMultiplier))}\n`
     cap += `${formatAdjustment('Bonus Difficulty', weeklyDifficultyAdjustment)}\n`
     cap += `${formatAdjustment('Bonus Ability', weeklyAbilityAdjustment)}\n`
     cap += `> *Total Weekly: ${formatRpgMoney(weekly)}*\n`
@@ -591,7 +601,7 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
 
   if (user.dailyStreak % 30 === 0) {
     cap += `\n👑 *MONTHLY*\n`
-    cap += `> Monthly dasar: ${formatRpgMoney(1500000)}\n`
+    cap += `> Monthly dasar: ${formatRpgMoney(multiplyRpgMoney(1500000, birthdayMultiplier))}\n`
     cap += `${formatAdjustment('Bonus Difficulty', monthlyDifficultyAdjustment)}\n`
     cap += `${formatAdjustment('Bonus Ability', monthlyAbilityAdjustment)}\n`
     cap += `> *Total Monthly: ${formatRpgMoney(monthly)}*\n`
@@ -621,6 +631,12 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
   cap += `\n${streakInfo ? `${streakInfo.trim()}\n\n` : ''}`
   cap += `📌 *INFO*\n`
   cap += `> ↳ Klaim berikutnya tersedia besok setelah pukul 00:00 WIB!`
+  if (birthdayEventActive) {
+    cap += `\n\n*──  ୨୧ ✧ CO-OWNER BIRTHDAY ✧ ୨୧  ──*\n` +
+      `> Selamat ulang tahun untuk Co-owner Avelia! Kirim ucapanmu, lalu minta owner/co-owner menjalankan ${usedPrefix || '.'}hadiahultah untuk menukar hadiah: Premium 30 hari + Rp9.000.000.\n` +
+      `> User Premium dapat memilih +900 limit atau mengajukan satu request fitur/item (perlu persetujuan owner).\n` +
+      `> Co-owner Protection aktif 7 hari; hadiah khusus hanya dapat diberikan sekali selama event aktif.`
+  }
 
   if (user.dailyBrokenStreak && user.dailyRestreakOfferDate === today) {
     const restreakCost = getDailyRestreakCost(

@@ -141,6 +141,8 @@ function commandList(prefix, isAdmin = false) {
     `> ${prefix}ev launch Casino 2h\n` +
     `> ${prefix}ev launch Senin 2h\n` +
     `> ${prefix}ev terminate Casino\n` +
+    `> ${prefix}ev launch coowner-birthday 7d\n` +
+    `> ${prefix}hadiahultah @user [limit | request <fitur/item>]\n` +
     (isAdmin ? `> ${prefix}ev launch Storage Freedom 2h\n> ${prefix}ev terminate Storage Freedom` : '')
 }
 
