@@ -631,11 +631,25 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
   cap += `\n${streakInfo ? `${streakInfo.trim()}\n\n` : ''}`
   cap += `📌 *INFO*\n`
   cap += `> ↳ Klaim berikutnya tersedia besok setelah pukul 00:00 WIB!`
+  let birthdayMessage = ''
   if (birthdayEventActive) {
-    cap += `\n\n*──  ୨୧ ✧ CO-OWNER BIRTHDAY ✧ ୨୧  ──*\n` +
-      `> Selamat ulang tahun untuk Co-owner Avelia! Kirim ucapanmu, lalu minta owner/co-owner menjalankan ${usedPrefix || '.'}hadiahultah untuk menukar hadiah: Premium 30 hari + Rp9.000.000.\n` +
-      `> User Premium dapat memilih +900 limit atau mengajukan satu request fitur/item (perlu persetujuan owner).\n` +
-      `> Co-owner Protection aktif 7 hari; hadiah khusus hanya dapat diberikan sekali selama event aktif.`
+    const coOwnerNumber = String(global.nomorcoown || '').replace(/\D/g, '')
+    const coOwnerName = String(global.namecoown || 'Co-owner Avelia')
+    const greeting = `Selamat ulang tahun, ${coOwnerName}! Semoga selalu sehat, bahagia, dan sukses bersama Avelia.`
+    const greetingLink = coOwnerNumber.length >= 8
+      ? `Kirim ucapan langsung: https://wa.me/${coOwnerNumber}?text=${encodeURIComponent(greeting)}`
+      : 'Kontak co-owner bisa dilihat lewat .owner.'
+
+    birthdayMessage =
+      `*──  ୨୧ ✧ SPECIAL BIRTHDAY • CO-OWNER WEEK ✧ ୨୧  ──*\n\n` +
+      `> Selamat ulang tahun untuk ${coOwnerName}! ♡\n\n` +
+      `*Hadiah spesial*\n` +
+      `> ✧ Premium gratis 1 bulan\n` +
+      `> ✦ Rp9.000.000\n` +
+      `> ❖ User Premium: 900 limit atau request 1 fitur/item\n` +
+      `> ⌬ Co-owner Protection selama 7 hari\n\n` +
+      `｡˚ ⊹ ${greetingLink} ⊹ ˚ ｡\n` +
+      `> Hadiah berlaku selama event minggu ini.`
   }
 
   if (user.dailyBrokenStreak && user.dailyRestreakOfferDate === today) {
@@ -647,7 +661,7 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
     )
     cap += `\n\n🔥 Pulihkan streak ${user.dailyBrokenStreak} hari hari ini seharga *${formatRpgMoney(restreakCost)}*.\n` +
       `Kesempatan berakhir saat hari berganti.`
-    return sendRpgButtons(conn, {
+    const response = await sendRpgButtons(conn, {
       chat: m.chat,
       quoted: m,
       title: '🔥 STREAK TERPUTUS',
@@ -660,8 +674,12 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
       noThumbnail: true,
       reply: fallbackText => m.reply(fallbackText)
     })
+    if (birthdayMessage) await m.reply(birthdayMessage)
+    return response
   }
-  return m.reply(cap)
+  const response = await m.reply(cap)
+  if (birthdayMessage) await m.reply(birthdayMessage)
+  return response
 }
 
 function getCommandPrefix(text, conn) {
