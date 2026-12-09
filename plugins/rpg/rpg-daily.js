@@ -496,6 +496,7 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
   const birthdayEventActive = isRpgEventActive('coowner_birthday', now)
   const birthdayMultiplier = birthdayEventActive ? 9 : 1
   const dailyBreakdown = getDailyRewardBreakdown(rpgUser, currentBalance)
+  const normalDailyReward = dailyBreakdown.total
   let {
     base: dailyBase,
     difficultyBonus: dailyDifficultyAdjustment,
@@ -510,37 +511,39 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
     getDailyRestreakCost(user, rpgUser, currentBalance, user.dailyBrokenStreak)
   }
   let weekly = 0
+  let normalWeekly = 0
   let weeklyDifficultyAdjustment = 0
   let weeklyAbilityAdjustment = 0
   let monthly = 0
+  let normalMonthly = 0
   let monthlyDifficultyAdjustment = 0
   let monthlyAbilityAdjustment = 0
   let premiumDailyReward = 0
   const dailyRankIndex = getDailyStreakRanking(wdb, conn)
     .findIndex(player => player.jid === senderKey)
   const dailyRank = dailyRankIndex >= 0 ? dailyRankIndex + 1 : 0
-  let topStreakBonus = dailyRank >= 1 && dailyRank <= 5
+  const normalTopStreakBonus = dailyRank >= 1 && dailyRank <= 5
     ? multiplyRpgMoney(currentBalance, 0.05)
     : 0
-  topStreakBonus = multiplyRpgMoney(topStreakBonus, birthdayMultiplier)
+  const topStreakBonus = multiplyRpgMoney(normalTopStreakBonus, birthdayMultiplier)
 
   wdb.money[senderKey] = addRpgMoney(currentBalance, dailyReward)
   if (user.dailyStreak % 7 === 0) {
     const weeklyBase = 250000
     const weeklyDifficultyReward = multiplyRpgMoney(weeklyBase, getDifficultyProfile(rpgUser).income)
-    const weeklyUnmodified = scaleDifficultyIncome(rpgUser, weeklyBase)
-    weekly = multiplyRpgMoney(weeklyUnmodified, birthdayMultiplier)
+    normalWeekly = scaleDifficultyIncome(rpgUser, weeklyBase)
+    weekly = multiplyRpgMoney(normalWeekly, birthdayMultiplier)
     weeklyDifficultyAdjustment = multiplyRpgMoney(subtractRpgMoney(weeklyDifficultyReward, weeklyBase), birthdayMultiplier)
-    weeklyAbilityAdjustment = multiplyRpgMoney(subtractRpgMoney(weeklyUnmodified, weeklyDifficultyReward), birthdayMultiplier)
+    weeklyAbilityAdjustment = multiplyRpgMoney(subtractRpgMoney(normalWeekly, weeklyDifficultyReward), birthdayMultiplier)
     wdb.money[senderKey] = addRpgMoney(wdb.money[senderKey], weekly)
   }
   if (user.dailyStreak % 30 === 0) {
     const monthlyBase = 1500000
     const monthlyDifficultyReward = multiplyRpgMoney(monthlyBase, getDifficultyProfile(rpgUser).income)
-    const monthlyUnmodified = scaleDifficultyIncome(rpgUser, monthlyBase)
-    monthly = multiplyRpgMoney(monthlyUnmodified, birthdayMultiplier)
+    normalMonthly = scaleDifficultyIncome(rpgUser, monthlyBase)
+    monthly = multiplyRpgMoney(normalMonthly, birthdayMultiplier)
     monthlyDifficultyAdjustment = multiplyRpgMoney(subtractRpgMoney(monthlyDifficultyReward, monthlyBase), birthdayMultiplier)
-    monthlyAbilityAdjustment = multiplyRpgMoney(subtractRpgMoney(monthlyUnmodified, monthlyDifficultyReward), birthdayMultiplier)
+    monthlyAbilityAdjustment = multiplyRpgMoney(subtractRpgMoney(normalMonthly, monthlyDifficultyReward), birthdayMultiplier)
     wdb.money[senderKey] = addRpgMoney(wdb.money[senderKey], monthly)
   }
   if (compareRpgMoney(topStreakBonus, 0) > 0) {
@@ -582,18 +585,27 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
     addRpgMoney(addRpgMoney(dailyReward, weekly), monthly),
     topStreakBonus
   )
+  const normalTotalIncome = addRpgMoney(
+    addRpgMoney(addRpgMoney(normalDailyReward, normalWeekly), normalMonthly),
+    normalTopStreakBonus
+  )
   let cap = `╭─❏「 🎁 DAILY REWARD 」❏\n`
   cap += `│ 🔥 *Streak*: ${user.dailyStreak} hari\n`
   cap += `╰─━━━━━━━━━━━━━━─\n\n`
   cap += `💰 *RINCIAN PEMASUKAN*\n`
-  cap += `> Daily dasar: ${formatRpgMoney(dailyBase)}\n`
+  cap += `> Daily dasar${birthdayEventActive ? ' (9×)' : ''}: ${formatRpgMoney(dailyBase)}\n`
   cap += `${formatAdjustment('Bonus Difficulty', dailyDifficultyAdjustment)}\n`
   cap += `> Bonus Ability: +${formatRpgMoney(dailyAbilityAdjustment)}\n`
-  cap += `> *Total Daily: ${formatRpgMoney(dailyReward)}*\n`
+  if (birthdayEventActive) {
+    cap += `> *Daily Normal: ${formatRpgMoney(normalDailyReward)}*\n`
+    cap += `> *Daily Event (9×): ${formatRpgMoney(dailyReward)}*\n`
+  } else {
+    cap += `> *Total Daily: ${formatRpgMoney(dailyReward)}*\n`
+  }
 
   if (user.dailyStreak % 7 === 0) {
     cap += `\n🏆 *WEEKLY*\n`
-    cap += `> Weekly dasar: ${formatRpgMoney(multiplyRpgMoney(250000, birthdayMultiplier))}\n`
+    cap += `> Weekly dasar${birthdayEventActive ? ' (9×)' : ''}: ${formatRpgMoney(multiplyRpgMoney(250000, birthdayMultiplier))}\n`
     cap += `${formatAdjustment('Bonus Difficulty', weeklyDifficultyAdjustment)}\n`
     cap += `${formatAdjustment('Bonus Ability', weeklyAbilityAdjustment)}\n`
     cap += `> *Total Weekly: ${formatRpgMoney(weekly)}*\n`
@@ -601,7 +613,7 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
 
   if (user.dailyStreak % 30 === 0) {
     cap += `\n👑 *MONTHLY*\n`
-    cap += `> Monthly dasar: ${formatRpgMoney(multiplyRpgMoney(1500000, birthdayMultiplier))}\n`
+    cap += `> Monthly dasar${birthdayEventActive ? ' (9×)' : ''}: ${formatRpgMoney(multiplyRpgMoney(1500000, birthdayMultiplier))}\n`
     cap += `${formatAdjustment('Bonus Difficulty', monthlyDifficultyAdjustment)}\n`
     cap += `${formatAdjustment('Bonus Ability', monthlyAbilityAdjustment)}\n`
     cap += `> *Total Monthly: ${formatRpgMoney(monthly)}*\n`
@@ -610,7 +622,12 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
   if (dailyRank >= 1 && dailyRank <= 5) {
     cap += `\n🏅 *Bonus Top Streak (Rank ${dailyRank})*: +${formatRpgMoney(topStreakBonus)} (5% saldo)\n`
   }
-  cap += `\n> 💵 *Total Pemasukan: ${formatRpgMoney(totalIncome)}*\n`
+  if (birthdayEventActive) {
+    cap += `\n> 💵 *Total Normal: ${formatRpgMoney(normalTotalIncome)}*\n`
+    cap += `> 🎂 *Bonus Event (9×): ${formatRpgMoney(totalIncome)}*\n`
+  } else {
+    cap += `\n> 💵 *Total Pemasukan: ${formatRpgMoney(totalIncome)}*\n`
+  }
 
   cap += `\n🎒 *HADIAH ITEM*\n`
   const groupedItems = rewardItems.reduce((items, item) => {
@@ -634,22 +651,25 @@ let handler = async (m, { conn, groupMetadata, usedPrefix, text = '' }) => {
   let birthdayMessage = ''
   if (birthdayEventActive) {
     const coOwnerNumber = String(global.nomorcoown || '').replace(/\D/g, '')
-    const coOwnerName = String(global.namecoown || 'Co-owner Avelia')
+    const coOwnerName = String(global.namecoown || 'Eza')
     const greeting = `Selamat ulang tahun, ${coOwnerName}! Semoga selalu sehat, bahagia, dan sukses bersama Avelia.`
     const greetingLink = coOwnerNumber.length >= 8
-      ? `Kirim ucapan langsung: https://wa.me/${coOwnerNumber}?text=${encodeURIComponent(greeting)}`
+      ? `https://wa.me/${coOwnerNumber}?text=${encodeURIComponent(greeting)}`
       : 'Kontak co-owner bisa dilihat lewat .owner.'
 
     birthdayMessage =
-      `*──  ୨୧ ✧ SPECIAL BIRTHDAY • CO-OWNER WEEK ✧ ୨୧  ──*\n\n` +
-      `> Selamat ulang tahun untuk ${coOwnerName}! ♡\n\n` +
-      `*Hadiah spesial*\n` +
-      `> ✧ Premium gratis 1 bulan\n` +
-      `> ✦ Rp9.000.000\n` +
-      `> ❖ User Premium: 900 limit atau request 1 fitur/item\n` +
-      `> ⌬ Co-owner Protection selama 7 hari\n\n` +
-      `｡˚ ⊹ ${greetingLink} ⊹ ˚ ｡\n` +
-      `> Hadiah berlaku selama event minggu ini.`
+      `╭─❏「 🎂 SPECIAL BIRTHDAY 」❏\n` +
+      `│ 🤝 *CO-OWNER BIRTHDAY WEEK!*\n` +
+      `╰─━━━━━━━━━━━━━━─\n\n` +
+      `> Selamat ulang tahun, Co-owner-ku ${coOwnerName}! Semoga selalu sehat, bahagia, dan sukses bersama Avelia ♡\n\n` +
+      `🎁 *HADIAH SPESIAL*\n` +
+      `> ✧ Premium gratis selama 1 bulan\n` +
+      `> ✦ Uang tunai Rp9.000.000\n` +
+      `> ❖ User Premium: pilih 900 limit atau request 1 fitur/item\n` +
+      `> 🛡 Co-owner Protection aktif selama 7 hari\n\n` +
+      `💌 *KIRIM UCAPAN LANGSUNG*\n` +
+      `> ${greetingLink}\n\n` +
+      `> Hadiah tersedia selama minggu event.`
   }
 
   if (user.dailyBrokenStreak && user.dailyRestreakOfferDate === today) {
