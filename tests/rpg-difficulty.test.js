@@ -105,13 +105,19 @@ test('owner and co-owner crime targets are hidden, guaranteed to fail, and trans
     global.db = {
       data: {
         lids: { '12345@lid': '6282222222222@s.whatsapp.net' },
-        users: { '6283333333333@s.whatsapp.net': { isCoOwner: true } }
+        users: {
+          '6283333333333@s.whatsapp.net': { isCoOwner: true },
+          '6285555555555@s.whatsapp.net': { coOwnerProtectionUntil: Date.now() + 10000 },
+          '6286666666666@s.whatsapp.net': { coOwnerProtectionUntil: Date.now() - 10000 }
+        }
       }
     }
 
     assert.equal(isProtectedCrimeTarget('6281111111111@s.whatsapp.net'), true)
     assert.equal(isProtectedCrimeTarget('12345@lid'), true)
     assert.equal(isProtectedCrimeTarget('6283333333333@s.whatsapp.net'), true)
+    assert.equal(isProtectedCrimeTarget('6285555555555@s.whatsapp.net'), true)
+    assert.equal(isProtectedCrimeTarget('6286666666666@s.whatsapp.net'), false)
     assert.equal(isProtectedCrimeTarget('6284444444444@s.whatsapp.net'), false)
     assert.equal(adjustCrimeSuccessChance({ difficulty: 'normal' }, 1, '6281111111111@s.whatsapp.net'), 0)
 
